@@ -16,7 +16,7 @@ Status: 0.2.0 released · 2026-11-18 · look and layout in [DESIGN.md](DESIGN.md
 | 5 · Installer | ✅ Done (clean-user test left) | `tauri build` → per-user NSIS setup (1.23 MB in 0.1, ~2 MB in 0.2.0 with the updater). Tested: silent install, Start-menu shortcut carries AUMID `app.wach.desktop`, installed app starts and shows accounts, silent uninstall removes program + shortcut + entry and keeps data, reinstall. Data moved to `%LOCALAPPDATA%\app.wach.desktop` so it never mixes with the install folder |
 | 6 · Updates, tray, autostart (0.2.0) | ✅ Released: public repo github.com/vincentrathbone-web/wach (MIT), release v0.2.0, installed on the user's PC with both logins. v0.2.1 and v0.2.2 released (0.2.2 moves the update chip to the title bar); the installed 0.2.0 found 0.2.2 and updated itself on click |
 | 7 · Themes (0.3) | ✅ Released as v0.3.0 | 5 new themes (Glass with Windows 11 Acrylic, Daylight, Graphite, Ember, High Contrast) approved from a preview artifact; theme button above Settings with live mini previews; instant switch, saved in config; tray dot + window colour per theme. Unit tests + self-test 51/51 + screenshots of every theme | Signed in-app updates from GitHub Releases (ask, then install), tray menu (accounts with unread, mute all, start with Windows, check for updates), start with Windows hidden in the tray, `scripts\release.ps1`. Also: shorter WebView2 paths (`wv\`, base32 profile names) after hitting the 260-char limit. Self-test 40/40 |
-| 8 · Links & New chat (0.4) | 🔨 Built, not released | WhatsApp links from the browser (`whatsapp:`, what wa.me pages hand to an app) open WACH; with several accounts a chooser asks which one. New chat with any number (rail button, Ctrl+N, tray), country code from Windows' region. Chats open through WhatsApp Web's own `/send` page, so still no page script. Uninstall hook removes the registration. Unit tests 26, self-test 71 pass + 1 skip, Windows link hand-over tested by hand on test data |
+| 8 · Links & New chat (0.4) | ✅ Released as v0.4.0 | WhatsApp links from the browser (`whatsapp:`, what wa.me pages hand to an app) open WACH; with several accounts a chooser asks which one. New chat with any number (rail button, Ctrl+N, tray), country code from Windows' region. Chats open through WhatsApp Web's own `/send` page, so still no page script. Uninstall hook removes the registration. Unit tests 26, self-test 71 pass + 1 skip, Windows link hand-over tested by hand on test data |
 
 **Decisions made while building**
 - **No page script.** Unread comes from Tauri's `on_document_title_changed`; notifications come from WebView2's native `NotificationReceived` event. WhatsApp's page gets no injected code and no IPC capability at all.
@@ -42,7 +42,7 @@ Status: 0.2.0 released · 2026-11-18 · look and layout in [DESIGN.md](DESIGN.md
 
 **Themes (0.3.0, released):** Glass (Windows 11 Acrylic), Daylight, Graphite, Ember, High Contrast next to Night Signal; theme button above Settings in the rail. See DESIGN.md §7.
 
-**Links and New chat (0.4.0, built):** `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
+**Links and New chat (0.4.0, released):** `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
 
 **Not in v1** (may come later): per-account mute, translations, Enter-key options, resource tools, migrating Altus + accounts (users rescan QR codes once).
 

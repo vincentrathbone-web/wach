@@ -2,9 +2,11 @@
 
 Notes for whoever picks this up next (a person or a new Claude session). Short on purpose: the plan and progress table are in [PLAN.md](PLAN.md), the look in [DESIGN.md](DESIGN.md).
 
-Last updated: 2026-12-03 (WhatsApp links from the browser + New chat with any number built and tested; not released yet, the installed copy is still 0.3.1)
+Last updated: 2026-12-03 (v0.4.0 released: WhatsApp links from the browser + New chat with any number; the user still has to update in-app and check a real chat)
 
-## WhatsApp links from the browser, New chat with any number (built 2026-12-03, not released)
+## WhatsApp links from the browser, New chat with any number (released in v0.4.0, 2026-12-03)
+
+- v0.4.0 published (installer, .sig, latest.json). The installed 0.3.1 was quit for the build; when the user starts it again it should offer "Update 0.4.0 ready · Restart".
 
 - **How wa.me reaches a desktop app** (checked live 2026-12-03): a wa.me link opens `api.whatsapp.com/send/?phone=…` in the browser, and that page calls `whatsapp://send/?phone=…&text=…&type=phone_number&app_absent=0` on load. Group invites (`chat.whatsapp.com/<code>`) call `whatsapp://chat/?code=…`. The browser asks "Open WACH?" once (tick "Always allow"). An `https://wa.me` link can't go straight to an app: Windows only does that for packaged apps whose domain (Meta's) vouches for them.
 - **Registration** (`platform.rs`, `register_links`): `HKCU\Software\Classes\whatsapp` → `"<exe>" "%1"` (same form as Tauri's deep links), plus ProgId `WACH.Url.whatsapp`, `HKCU\Software\app.wach.desktop\Capabilities` and `RegisteredApplications\WACH`, so WACH shows in Windows' Default apps. **Not** under `Software\wach`: that is the installer's own key (`Software\wach\WACH` holds the install path). Release builds register at every start when the setting `open_links` is on (default on), but never replace another program's handler then; turning the setting on in Settings does replace it. `link_owner` reads UserChoiceLatest / UserChoice first (a choice made in Windows Settings wins), then the plain handler; Settings shows "Choose WACH in Windows Settings" (`ms-settings:defaultapps?registeredAppUser=WACH`) when another app holds the links.
@@ -89,7 +91,7 @@ Saves ~150 MB with 3 accounts and fewer Task Manager rows. Trade-offs: a crash o
 | 5 · Installer | Done — installed on this PC; clean-user test left |
 | 6 · Updates, tray, autostart (0.2.0) | Done — public repo, v0.2.0 → v0.2.2; self-update from 0.2.0 to 0.2.2 worked on the user's PC |
 | 7 · Themes (0.3.0) | Released v0.3.0; installed 0.2.2 offers it |
-| 8 · Links from the browser, New chat (0.4.0) | Built and tested on test data; not released. Next: release, then the user checks a real chat on a logged-in account |
+| 8 · Links from the browser, New chat (0.4.0) | Released v0.4.0. Next: the user updates in-app and checks a real wa.me link and New chat on a logged-in account |
 
 ## How to build, run and test
 
