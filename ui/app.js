@@ -511,6 +511,14 @@ function settingsSheet() {
     ccIn.value = showCc();
   });
 
+  // Business lookup: show a business number's name and picture in New chat.
+  const biz = h("input", { type: "checkbox", id: "set-biz", checked: !!S.settings?.business_lookup });
+  biz.addEventListener("change", async () => {
+    try { S.settings = await invoke("set_settings", { businessLookup: biz.checked }); err.textContent = ""; }
+    catch (e) { err.textContent = String(e); }
+    biz.checked = !!S.settings?.business_lookup;
+  });
+
   const mu = S.settings?.muted_until || 0;
   const current = !muted() ? "off" : mu >= Number.MAX_SAFE_INTEGER ? "forever" : "hour";
   const muteSeg = h("div", { class: "segmented wide", role: "group", "aria-label": "Mute all notifications" },
@@ -558,6 +566,9 @@ function settingsSheet() {
       linkNote,
       h("div", { class: "row" }, linkBtn)),
     h("label", { class: "toggle", for: "set-cc" }, h("span", { text: "Your country code, for new-chat numbers that start with 0 (empty: Windows' region)" }), ccIn),
+    h("div", {},
+      h("label", { class: "toggle", for: "set-biz" }, h("span", { text: "Show a business number's name and picture in New chat" }), biz),
+      h("p", { class: "note", text: "Reads WhatsApp's public link page for the number you type (the page a wa.me link opens). Only business numbers show anything; personal numbers don't. Nothing runs inside WhatsApp Web." })),
     h("div", { class: "field" }, h("span", { class: "label", text: "Notifications from all accounts" }), muteSeg),
     h("div", { class: "field" }, h("label", { for: "set-glow", text: "Glow" }), glow),
     h("div", { class: "list" }, keys.map(([k, t]) => h("div", { class: "toggle" }, h("span", { text: t }), h("kbd", { text: k })))),
@@ -679,6 +690,35 @@ function numberBox(start = "", onEnter = () => {}) {
   const idle = "Digits only; a pasted number is cleaned for you. The contact doesn't need to be saved.";
   const line = h("p", { class: "note", id: "chat-line", text: idle });
   const warn = h("p", { class: "note warn", id: "chat-warn", hidden: true });
+  // A business number's name and picture, read from WhatsApp's public link
+  // page (Settings switch, off by default). Personal numbers show nothing.
+  const biz = h("div", { class: "biz-card", id: "chat-biz", hidden: true });
+  let bizPhone = null, bizTimer = 0, bizSeq = 0;
+  const clearBiz = () => { bizPhone = null; bizSeq++; clearTimeout(bizTimer); biz.hidden = true; biz.replaceChildren(); };
+  const renderBiz = (b) => {
+    biz.replaceChildren();
+    if (!b) { biz.hidden = true; return; }
+    const pic = b.picture
+      ? h("img", { class: "biz-pic", src: b.picture, alt: "", referrerpolicy: "no-referrer" })
+      : h("span", { class: "biz-pic empty", "aria-hidden": "true" });
+    biz.append(pic, h("div", { class: "biz-info" },
+      h("span", { class: "biz-name", text: b.name }),
+      h("span", { class: "tag " + (b.official ? "verified" : "biz"), text: b.official ? "Verified business" : "Business" })));
+    biz.hidden = false;
+  };
+  const scheduleBiz = (phone) => {
+    if (!S.settings?.business_lookup) return clearBiz();
+    if (phone === bizPhone) return; // already shown or in flight for this number
+    bizPhone = phone;
+    biz.hidden = true; biz.replaceChildren();
+    clearTimeout(bizTimer);
+    const mine = ++bizSeq;
+    bizTimer = setTimeout(async () => {
+      let b = null;
+      try { b = await invoke("lookup_business", { input: input.value }); } catch (e) { /* offline: show nothing */ }
+      if (mine === bizSeq) renderBiz(b);
+    }, 500);
+  };
   const setFlag = (c) => {
     flag.textContent = c ? flagOf(c.iso) : "";
     box.title = c ? `${countryName(c.iso)} (+${c.code})` : "";
@@ -690,7 +730,7 @@ function numberBox(start = "", onEnter = () => {}) {
     const mine = ++seq;
     const v = input.value;
     if (!v) {
-      link = null; setFlag(null); warn.hidden = true;
+      link = null; setFlag(null); warn.hidden = true; clearBiz();
       line.className = final ? "error" : "note";
       line.textContent = final ? "Type a phone number." : idle;
       return null;
@@ -707,10 +747,13 @@ function numberBox(start = "", onEnter = () => {}) {
       line.textContent = where + linkLine(link);
       warn.textContent = link.warning || "";
       warn.hidden = !link.warning || quiet;
+      // Look up a complete number only (not one still being typed).
+      if (r.short) clearBiz(); else scheduleBiz(link.phone);
     } else {
       line.className = quiet ? "note" : "error";
       line.textContent = where + (r.error || "That doesn't look like a phone number.");
       warn.hidden = true;
+      clearBiz();
     }
     return link;
   };
@@ -736,7 +779,7 @@ function numberBox(start = "", onEnter = () => {}) {
   });
   input.addEventListener("blur", () => { if (S.sheet) check(true); });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); onEnter(); } });
-  return { box, input, line, warn, check };
+  return { box, input, line, warn, biz, check };
 }
 
 /**
@@ -764,7 +807,7 @@ function newChatSheet(id = defaultAccount()) {
   };
   const nb = numberBox("", submit);
   openSheet(`New chat from ${a.name}`, [
-    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn),
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn, nb.biz),
     h("p", { class: "note", text: `WhatsApp reloads ${a.name} to open the chat (a few seconds).` }),
     err,
     h("div", { class: "row end" },
@@ -803,7 +846,7 @@ function linkChatSheet(from) {
     "Number in the link: ", h("span", { class: "as-sent", text: from.number }),
     from.link && !from.link.error ? "" : " (check it before opening)");
   openSheet("Chat from a WhatsApp link", [
-    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn, received),
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn, nb.biz, received),
     from.text ? h("div", { class: "field" }, h("span", { class: "label", text: "Message from the link (typed in for you; you still press Send)" }), h("p", { class: "quote", id: "chat-text", text: from.text })) : null,
     many ? h("div", { class: "field" }, h("span", { class: "label", text: "Which account should start this chat?" }),
       h("div", { class: "list", id: "chat-accounts" }, accounts().map((a) => accountRow(a, { class: "list-item" + (a.id === first ? " current" : ""), onclick: () => open(a.id) })))) : null,

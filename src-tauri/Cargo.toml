@@ -23,6 +23,13 @@ getrandom = "0.3"
 tauri-plugin-single-instance = "2"
 # In-app updates from GitHub Releases, signature-checked.
 tauri-plugin-updater = "2"
+# Business lookup: reads WhatsApp's public link page. No features of its own,
+# so it unifies with the TLS the updater's reqwest already pulls (no new deps).
+reqwest = { version = "0.13", default-features = false }
+# reqwest above is built with rustls' no-provider variant, so a crypto
+# provider must be installed before any Client is built (see run() in lib.rs).
+# ring is already in the tree via the updater, so this adds no new compiled deps.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Already in Tauri's tree; only for ResizeDirection, which Tauri does not re-export.
 tauri-runtime = "2.12"
 

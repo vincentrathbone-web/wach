@@ -13,6 +13,7 @@ Each account runs [WhatsApp Web](https://web.whatsapp.com) in its own private We
 - Notifications that say which account they're from; clicking one opens that account.
 - WhatsApp links from your browser (wa.me, group invites) open in WACH; with several accounts it shows the number from the link and asks which account to use. Can be turned off in Settings.
 - New chat with any number, without saving the contact first: the button in each pane's bar (or `Ctrl+N`) starts it in that account. One number box: pasted numbers are cleaned, the country's flag shows, and a number with too many or too few digits for its country is caught. Numbers starting with 0 get your country code.
+- Business preview in New chat (off by default): with it on, a business number shows its name, picture and a Business / Verified business badge before the chat opens, read from WhatsApp's own public link page (the same page a `wa.me` link opens). Personal and unregistered numbers show nothing — WhatsApp exposes nothing for them. Turn it on in Settings.
 - Unread counts on the account rail, the tray icon tooltip and the taskbar icon.
 - Tray menu: jump to an account, mute all notifications (1 hour or until turned back on), start with Windows, check for updates.
 - Start with Windows, quietly in the tray.

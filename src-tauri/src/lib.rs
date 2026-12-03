@@ -5,6 +5,7 @@ mod config;
 mod downloads;
 #[cfg(windows)]
 mod hooks;
+mod lookup;
 #[cfg(windows)]
 mod platform;
 pub mod plans;
@@ -72,13 +73,15 @@ struct SettingsDto {
     links: platform::LinkOwner,
     /// Country code for local numbers in New chat (digits; may be empty).
     country_code: String,
+    /// Show a business number's name and picture in New chat.
+    business_lookup: bool,
 }
 
 fn settings_dto(app: &AppHandle) -> SettingsDto {
-    let (muted_until, open_links) = {
+    let (muted_until, open_links, business_lookup) = {
         let state = app.state::<App>();
         let cfg = state.cfg.lock().unwrap();
-        (cfg.settings.muted_until, cfg.settings.open_links)
+        (cfg.settings.muted_until, cfg.settings.open_links, cfg.settings.business_lookup)
     };
     SettingsDto {
         autostart: platform::autostart_enabled(),
@@ -86,6 +89,7 @@ fn settings_dto(app: &AppHandle) -> SettingsDto {
         open_links,
         links: platform::link_owner(platform::LINK_SCHEME),
         country_code: country_code(app),
+        business_lookup,
     }
 }
 
@@ -670,6 +674,49 @@ fn clean_number(webview: Webview, input: String) -> Result<String, String> {
     Ok(rules::clean_number(&input))
 }
 
+/// A business number for the New chat box: its name, whether it's verified,
+/// and its picture (a `data:` URL). `None` for a personal number, one not on
+/// WhatsApp, or when the lookup setting is off. Reads WhatsApp's public link
+/// page only; no account, nothing run inside WhatsApp Web.
+#[derive(Serialize)]
+struct BusinessDto {
+    name: String,
+    official: bool,
+    picture: Option<String>,
+}
+
+#[tauri::command]
+async fn lookup_business(webview: Webview, app: AppHandle, input: String) -> Result<Option<BusinessDto>, String> {
+    ui_only(&webview)?;
+    if !app.state::<App>().cfg.lock().unwrap().settings.business_lookup {
+        return Ok(None);
+    }
+    let phone = match rules::chat_from_input(&input, &country_code(&app)) {
+        Ok(rules::ChatLink::Chat { phone, .. }) => phone,
+        _ => return Ok(None),
+    };
+    // Debug builds: fixed sample numbers answer without the network, so the
+    // self-test can exercise the box offline.
+    #[cfg(debug_assertions)]
+    if let Some(dto) = debug_business(&phone) {
+        return Ok(dto);
+    }
+    Ok(lookup::business(&phone).await.map(|b| BusinessDto { name: b.name, official: b.official, picture: b.picture }))
+}
+
+/// Canned answers for the self-test (debug only): no network.
+#[cfg(debug_assertions)]
+fn debug_business(phone: &str) -> Option<Option<BusinessDto>> {
+    // A 1×1 PNG, so the picture path is exercised without a real download.
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    match phone {
+        "27990000001" => Some(Some(BusinessDto { name: "Test Biz".into(), official: false, picture: Some(PNG.into()) })),
+        "27990000002" => Some(Some(BusinessDto { name: "Test Official".into(), official: true, picture: None })),
+        "27990000003" => Some(None), // a "personal" sample: nothing to show
+        _ => None,
+    }
+}
+
 /// Open a chat (or invite, or share) in one account: `target` is a typed
 /// number, a pasted link, or the page `take_link` gave. WhatsApp Web
 /// reloads on that page and opens the chat; no script goes into it.
@@ -738,6 +785,7 @@ fn set_settings(
     theme: Option<String>,
     open_links: Option<bool>,
     country_code: Option<String>,
+    business_lookup: Option<bool>,
 ) -> Result<SettingsDto, String> {
     ui_only(&webview)?;
     let new_theme = match theme.as_deref() {
@@ -763,6 +811,9 @@ fn set_settings(
         }
         if let Some(cc) = new_cc {
             cfg.settings.country_code = cc;
+        }
+        if let Some(on) = business_lookup {
+            cfg.settings.business_lookup = on;
         }
     }
     state.save();
@@ -863,7 +914,7 @@ macro_rules! commands {
         tauri::generate_handler![
             get_state, add_account, update_account, remove_account, move_account, set_layout,
             place_panes, focus_account, reload_account, set_settings, window_cmd, window_resize,
-            check_update, install_update, take_link, check_chat, clean_number, open_link, open_default_apps
+            check_update, install_update, take_link, check_chat, clean_number, lookup_business, open_link, open_default_apps
             $(, $extra)*
         ]
     };
@@ -871,6 +922,11 @@ macro_rules! commands {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // reqwest here uses rustls' no-provider variant, so a crypto provider must
+    // be installed process-wide before any reqwest Client is built (business
+    // lookup), or `Client::builder().build()` panics. Harmless if one is already
+    // installed (returns Err, ignored).
+    let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg_attr(not(debug_assertions), allow(unused_mut))] // changed in debug builds only
     let mut context = tauri::generate_context!();
     // Debug builds on a test folder get their own single-instance key, so a

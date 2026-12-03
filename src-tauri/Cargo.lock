@@ -4640,6 +4640,8 @@ name = "wach"
 version = "0.4.2"
 dependencies = [
  "getrandom 0.3.4",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

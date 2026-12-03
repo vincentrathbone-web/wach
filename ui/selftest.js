@@ -318,6 +318,33 @@ window.WACH_SELFTEST = async function (api) {
   const st2 = await invoke("get_state");
   await check("settings report who opens WhatsApp links", ["wach", "other", "nobody"].includes(st2.settings.links) && st2.settings.open_links === true, JSON.stringify(st2.settings));
 
+  // ---- Business lookup (debug builds answer the sample numbers offline) ----
+  const biz = () => document.getElementById("chat-biz");
+  const typeNum = async (v) => { const n = document.getElementById("chat-number"); n.value = v; n.dispatchEvent(new Event("input")); await sleep(900); };
+  S.settings = await invoke("set_settings", { businessLookup: false });
+  await check("business lookup is off by default", S.settings.business_lookup === false);
+  paneBtn(0, "new-chat").click(); await settle();
+  await typeNum("27990000001");
+  await check("with the setting off, no business card", biz().hidden);
+  api.closeSheet();
+  S.settings = await invoke("set_settings", { businessLookup: true });
+  await check("Settings has the business-lookup switch, now on", S.settings.business_lookup === true);
+  paneBtn(0, "new-chat").click(); await settle();
+  await typeNum("27990000001");
+  await check("a business number shows its card with picture and name", !biz().hidden
+    && biz().querySelector("img.biz-pic")?.getAttribute("src")?.startsWith("data:image/") && biz().querySelector(".biz-name")?.textContent === "Test Biz"
+    && biz().querySelector(".tag.biz")?.textContent === "Business", biz().outerHTML.slice(0, 200));
+  await typeNum("27990000002");
+  await check("a verified business shows the Verified badge", !biz().hidden && biz().querySelector(".biz-name")?.textContent === "Test Official"
+    && biz().querySelector(".tag.verified")?.textContent === "Verified business" && biz().querySelector("img.biz-pic") === null, biz().outerHTML.slice(0, 200));
+  await typeNum("27990000003");
+  await check("a personal (no-info) number shows no card", biz().hidden);
+  await typeNum("2799000");
+  await check("a number still being typed shows no card", biz().hidden);
+  api.closeSheet();
+  S.settings = await invoke("set_settings", { businessLookup: false });
+  await check("business lookup switched back off", S.settings.business_lookup === false);
+
   // ---- What's new, before an update installs ----
   const realUpdate = S.update;
   S.update = { state: "available", version: "9.9.9", notes: ["New: Chat links show the number first.", "Fixed: Something small.", "Improved: Faster start.", "Plain line"] };
@@ -337,9 +364,17 @@ window.WACH_SELFTEST = async function (api) {
 
   await log(`done: ${fails === 0 ? "ALL PASS" : fails + " FAILED"}`);
   // Leave a sheet open so a screenshot can check it by eye
-  // (WACH_SELFTEST_SHEET=settings, theme, new-chat, new-chat-error, link or whats-new; default settings).
+  // (WACH_SELFTEST_SHEET=settings, theme, new-chat, new-chat-error, business, link or whats-new; default settings).
   const leave = (await invoke("get_state")).selftest_sheet;
   if (leave === "theme") api.themeSheet();
+  else if (leave === "business") {
+    await invoke("set_settings", { businessLookup: true });
+    S.settings = (await invoke("get_state")).settings;
+    api.newChatSheet();
+    const n = document.getElementById("chat-number");
+    n.value = "27990000001";
+    n.dispatchEvent(new Event("input"));
+  }
   else if (leave === "link") await invoke("debug_link", { action: "incoming", arg: "https://wa.me/+27%2082%20123%204567?text=Hi%2C%20I%20saw%20your%20advert" });
   else if (leave === "whats-new") {
     S.update = { state: "available", version: "0.4.1", notes: ["New: Links show the number before the chat opens.", "Improved: Chat links work like New chat.", "Fixed: Links with a local number no longer do nothing.", "New: See what changed before you update."] };

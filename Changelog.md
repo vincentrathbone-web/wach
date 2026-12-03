@@ -2,6 +2,13 @@
 
 What changed in WACH, newest first.
 
+## 2026-12-04 01:34
+
+- New: New chat can show a business's name and photo.
+- New: A "Business" or "Verified business" badge shows too.
+- New: Turn business preview on or off in Settings.
+- New: Personal numbers stay private and show nothing.
+
 ## 2026-12-04 00:06
 
 - New: New chat button in each chat window's top bar.

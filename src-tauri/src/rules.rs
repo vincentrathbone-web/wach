@@ -462,6 +462,106 @@ pub fn release_notes(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// What WhatsApp's public link page (api.whatsapp.com/send) says about a
+/// number. The page carries this only for business accounts; a personal
+/// number, or one not on WhatsApp, has none of it (WhatsApp's own choice).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusinessInfo {
+    /// The business's display name (the page's `og:title`).
+    pub name: String,
+    /// The profile picture, a `pps.whatsapp.net` URL, if the page has one.
+    pub picture_url: Option<String>,
+    /// An "Official Business Account" (the verified green tick), not a plain one.
+    pub official: bool,
+}
+
+/// Reads a WhatsApp public link page. `Some` only for a business account
+/// (the page says "Business Account" and names it); `None` for a personal
+/// number or one not on WhatsApp, which that page doesn't tell apart.
+pub fn parse_business_page(html: &str) -> Option<BusinessInfo> {
+    // Only the <head>: the preview tags there are stable and near the top.
+    let head = &html[..html.find("</head>").unwrap_or(html.len().min(40_000))];
+    let desc = meta_content(head, "description")?;
+    // Personal and unknown numbers get the generic "WhatsApp: More than…".
+    if !desc.contains("Business Account") {
+        return None;
+    }
+    let name = meta_content(head, "og:title").filter(|n| !n.is_empty() && n != "Share on WhatsApp")?;
+    let picture_url = meta_content(head, "og:image").filter(|u| is_wa_picture(u));
+    Some(BusinessInfo { name, picture_url, official: desc.contains("Official") })
+}
+
+/// A profile-picture URL we'll fetch: WhatsApp's profile-picture host, https.
+/// (The personal page's placeholder is `static.whatsapp.net`, not this one.)
+pub fn is_wa_picture(url: &str) -> bool {
+    Url::parse(url).ok().is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("pps.whatsapp.net"))
+}
+
+/// The `content="…"` of the `<meta>` whose `name=` or `property=` is `key`.
+/// HTML entities in the value are decoded.
+fn meta_content(head: &str, key: &str) -> Option<String> {
+    head.split("<meta").skip(1).find_map(|rest| {
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        let is_key = tag_attr(tag, "name").as_deref() == Some(key) || tag_attr(tag, "property").as_deref() == Some(key);
+        is_key.then(|| tag_attr(tag, "content").map(|c| html_unescape(&c))).flatten()
+    })
+}
+
+/// A double-quoted attribute's value inside one tag's text.
+fn tag_attr(tag: &str, name: &str) -> Option<String> {
+    let at = tag.find(&format!("{name}=\""))? + name.len() + 2;
+    let rest = &tag[at..];
+    Some(rest[..rest.find('"')?].to_string())
+}
+
+/// The few HTML entities a name or URL may carry (`&amp;`, `&#39;`, `&#x2F;`…).
+fn html_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';').filter(|&e| e <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let ent = &rest[1..end];
+        let ch = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            _ => ent
+                .strip_prefix('#')
+                .and_then(|n| n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok()))
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => out.push(c),
+            None => out.push_str(&rest[..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Standard base64 (RFC 4648), for a small image in a `data:` URL.
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(T[(n >> 18 & 63) as usize] as char);
+        out.push(T[(n >> 12 & 63) as usize] as char);
+        out.push(if c.len() > 1 { T[(n >> 6 & 63) as usize] as char } else { '=' });
+        out.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 /// "ZA" → "27" (for local numbers, from Windows' region setting). `None`
 /// for an unknown or malformed code.
 pub fn calling_code(iso2: &str) -> Option<&'static str> {
@@ -992,6 +1092,52 @@ mod tests {
         assert_eq!(country_code_digits(" +27 "), Some("27".into()));
         assert_eq!(country_code_digits("+1234"), None);
         assert_eq!(country_code_digits(""), None);
+    }
+
+    fn page(desc: &str, title: &str, image: &str) -> String {
+        let img = if image.is_empty() { String::new() } else { format!(r#"<meta property="og:image" content="{image}" />"#) };
+        format!(
+            r#"<html><head><meta charset="utf-8" /><meta name="description" content="{desc}" /><meta property="og:title" content="{title}" />{img}<meta property="og:site_name" content="WhatsApp.com" /></head><body>…</body></html>"#
+        )
+    }
+
+    #[test]
+    fn business_page_reading() {
+        let pic = "https://pps.whatsapp.net/v/t61/123_n.jpg?ccb=11-4&oe=6B15CD81";
+        // A plain business account: name, picture, not official.
+        let b = parse_business_page(&page("Business Account", "Controll", pic)).expect("business");
+        assert_eq!((b.name.as_str(), b.official), ("Controll", false));
+        assert_eq!(b.picture_url.as_deref(), Some(pic));
+        // Official (verified) business.
+        let b = parse_business_page(&page("Official Business Account", "Contact NDoH", pic)).expect("official");
+        assert!(b.official && b.name == "Contact NDoH");
+        // A name with an entity in it is decoded.
+        let b = parse_business_page(&page("Business Account", "Ben &amp; Jerry&#39;s", pic)).unwrap();
+        assert_eq!(b.name, "Ben & Jerry's");
+        // Personal / not-on-WhatsApp: the generic description, so nothing.
+        assert_eq!(parse_business_page(&page("WhatsApp: More than 2 billion people use WhatsApp", "Share on WhatsApp", "")), None);
+        // Business label but no real name: nothing.
+        assert_eq!(parse_business_page(&page("Business Account", "Share on WhatsApp", pic)), None);
+        // A picture that isn't WhatsApp's host is dropped, name still shown.
+        let b = parse_business_page(&page("Business Account", "Elsewhere", "https://evil.example.com/x.jpg")).unwrap();
+        assert_eq!(b.picture_url, None);
+        // A static.whatsapp.net placeholder (the personal page's og:image) isn't a profile picture.
+        assert!(!is_wa_picture("https://static.whatsapp.net/rsrc.php/v4/yO/r/x.png"));
+        assert!(is_wa_picture(pic));
+        assert!(!is_wa_picture("http://pps.whatsapp.net/x.jpg")); // not https
+    }
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+        assert_eq!(html_unescape("a &amp; b &lt;c&gt; &quot;d&quot; &#64; &#x2F; &nope; end"), "a & b <c> \"d\" @ / &nope; end");
     }
 
     #[test]

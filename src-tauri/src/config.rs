@@ -106,11 +106,15 @@ pub struct Settings {
     /// Country calling code for local numbers in "New chat" (digits, e.g.
     /// "27"). Empty = take it from Windows' region until one is used.
     pub country_code: String,
+    /// Show a business number's name and picture in "New chat", read from
+    /// WhatsApp's public link page. Off by default (it contacts WhatsApp
+    /// for the typed number). Personal numbers show nothing there.
+    pub business_lookup: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { close_to_tray: true, glow: 24, theme: Theme::default(), muted_until: 0, open_links: true, country_code: String::new() }
+        Self { close_to_tray: true, glow: 24, theme: Theme::default(), muted_until: 0, open_links: true, country_code: String::new(), business_lookup: false }
     }
 }
 
