@@ -15,9 +15,14 @@
   creates the GitHub release with the installer, its .sig and latest.json.
   Without -Publish nothing leaves this PC.
 
+  Release notes: without -Notes, the Changelog.md bullets added since the last
+  release tag ("- New: ...", "- Fixed: ..."). WACH shows them, one per line,
+  in its What's new box before it updates.
+
 .EXAMPLE
   .\scripts\release.ps1 -Version 0.2.1 -Notes "Fixes the tray menu"
   .\scripts\release.ps1 -Version 0.2.1 -Notes "Fixes the tray menu" -Publish
+  .\scripts\release.ps1 -Version 0.4.1 -Publish     # notes from Changelog.md
 #>
 param(
   [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version,
@@ -44,6 +49,15 @@ if ($Publish) {
   if ($LASTEXITCODE -ne 0) { throw "gh is not signed in." }
 }
 if (Get-Process wach -ErrorAction SilentlyContinue) { throw "Quit WACH first (the build replaces wach.exe)." }
+
+# 0. Release notes: the Changelog bullets added since the last release.
+if (-not $Notes) {
+  $prev = git -C $root describe --tags --abbrev=0 2>$null
+  $added = if ($prev) { git -C $root diff $prev -- Changelog.md } else { Get-Content (Join-Path $root 'Changelog.md') | ForEach-Object { "+$_" } }
+  $Notes = ($added | Where-Object { $_ -match '^\+- ' } | ForEach-Object { $_.Substring(1).Trim() }) -join "`n"
+  if (-not $Notes) { throw "No new Changelog.md bullets since $prev. Add them, or pass -Notes." }
+}
+"Release notes:`n$Notes"
 
 # 1. Version
 $conf = Join-Path $src 'tauri.conf.json'

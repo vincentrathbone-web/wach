@@ -15,7 +15,8 @@ pub enum Status {
     Idle,
     Checking,
     UpToDate,
-    Available { version: String },
+    /// `notes`: what changed, one short line each (What's new box).
+    Available { version: String, notes: Vec<String> },
     Installing,
     Error { message: String },
 }
@@ -71,8 +72,9 @@ pub async fn check(app: &AppHandle, loud: bool) {
     let status = match result {
         Ok(Some(update)) => {
             let version = update.version.clone();
+            let notes = crate::rules::release_notes(update.body.as_deref().unwrap_or(""));
             *st.pending.lock().unwrap() = Some(update);
-            Status::Available { version }
+            Status::Available { version, notes }
         }
         Ok(None) => Status::UpToDate,
         // A failed background check is not worth bothering anyone about.
@@ -124,7 +126,7 @@ fn window_visible(app: &AppHandle) -> bool {
 fn notify(app: &AppHandle, status: &Status) {
     let body = match status {
         Status::UpToDate => format!("You have the latest version ({}).", app.package_info().version),
-        Status::Available { version } => format!("Version {version} is ready. Open WACH to install it."),
+        Status::Available { version, .. } => format!("Version {version} is ready. Open WACH to install it."),
         Status::Error { message } => message.clone(),
         _ => return,
     };

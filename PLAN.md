@@ -42,7 +42,7 @@ Status: 0.2.0 released · 2026-11-18 · look and layout in [DESIGN.md](DESIGN.md
 
 **Themes (0.3.0, released):** Glass (Windows 11 Acrylic), Daylight, Graphite, Ember, High Contrast next to Night Signal; theme button above Settings in the rail. See DESIGN.md §7.
 
-**Links and New chat (0.4.0, released):** `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
+**Links and New chat (0.4.0, released; 0.4.1 built):** a link's chat now opens the New chat box filled in, showing the number as received; What's new shows before an update. Open bug: the chat doesn't open after the reload on the user's accounts (HANDOVER.md). `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
 
 **Not in v1** (may come later): per-account mute, translations, Enter-key options, resource tools, migrating Altus + accounts (users rescan QR codes once).
 

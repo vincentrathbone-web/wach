@@ -11,12 +11,12 @@ Each account runs [WhatsApp Web](https://web.whatsapp.com) in its own private We
 - Any number of accounts, each in its own WebView2 profile (separate cookies and storage).
 - Single or split view: two accounts side by side, swap panes, drag the divider.
 - Notifications that say which account they're from; clicking one opens that account.
-- WhatsApp links from your browser (wa.me, group invites) open in WACH; with several accounts it asks which one. Can be turned off in Settings.
+- WhatsApp links from your browser (wa.me, group invites) open in WACH; with several accounts it shows the number from the link and asks which account to use. Can be turned off in Settings.
 - New chat with any number, without saving the contact first (`Ctrl+N`): local numbers get your country code, and you can add a first message.
 - Unread counts on the account rail, the tray icon tooltip and the taskbar icon.
 - Tray menu: jump to an account, mute all notifications (1 hour or until turned back on), start with Windows, check for updates.
 - Start with Windows, quietly in the tray.
-- Signed in-app updates from this repo's GitHub Releases (WACH asks before installing).
+- Signed in-app updates from this repo's GitHub Releases: WACH shows what changed and asks before installing.
 - Six themes: Night Signal, Glass (frosted, see-through on Windows 11), Daylight, Graphite, Ember and High Contrast. Pick one with the theme button above Settings.
 - Per-account zoom, crash recovery, keyboard shortcuts (`Ctrl+\` split, `Ctrl+Tab` other pane, `Ctrl+U` swap, `Ctrl+1…9` accounts, `Ctrl+N` new chat).
 - No telemetry.
@@ -37,7 +37,7 @@ cargo test      # unit tests + design-token check
 cargo build     # debug build: target\debug\wach.exe
 ```
 
-Releases: `scripts\release.ps1 -Version x.y.z` (needs the updater signing key, which is never committed: `*.key` is git-ignored).
+Releases: `scripts\release.ps1 -Version x.y.z` (needs the updater signing key, which is never committed: `*.key` is git-ignored). The release notes come from the new `Changelog.md` bullets unless `-Notes` is given.
 
 More detail: [PLAN.md](PLAN.md) (how it works and why), [DESIGN.md](DESIGN.md) (look and design tokens), [HANDOVER.md](HANDOVER.md) (state of the project, lessons learnt).
 

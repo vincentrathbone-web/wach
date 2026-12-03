@@ -2,6 +2,15 @@
 
 What changed in WACH, newest first.
 
+## 2026-12-03 17:31
+
+- New: Link pop-up shows the number before the chat opens.
+- New: See what changed before you install an update.
+- Improved: Chat links now work exactly like New chat.
+- Improved: Unusual country codes now get a clear warning.
+- Fixed: Links with a local number no longer do nothing.
+- Fixed: Messages from links keep their line breaks.
+
 ## 2026-12-03 16:37
 
 - New: WhatsApp links from your browser open in WACH.

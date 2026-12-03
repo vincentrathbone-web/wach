@@ -1,7 +1,7 @@
 //! Tray icon, its tooltip, and the unread dot on tray and taskbar.
 
 use tauri::{
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
     image::Image,
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -34,11 +34,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move { update::check(&app, true).await });
                 }
+                // Show what changed first; the UI's What's new box installs.
                 "update-install" => {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = update::install(&app).await;
-                    });
+                    crate::show_window(app);
+                    let _ = app.emit_to("ui", "whats-new", ());
                 }
                 _ => {
                     if let Some(choice) = id.strip_prefix("mute:") {
@@ -121,7 +120,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?));
     let status = app.state::<update::Updates>().status.lock().unwrap().clone();
     let update_item = match status {
-        update::Status::Available { version } => MenuItem::with_id(app, "update-install", format!("Install update {version}"), true, None::<&str>)?,
+        update::Status::Available { version, .. } => MenuItem::with_id(app, "update-install", format!("Install update {version}"), true, None::<&str>)?,
         update::Status::Checking => MenuItem::with_id(app, "update-check", "Checking for updates…", false, None::<&str>)?,
         update::Status::Installing => MenuItem::with_id(app, "update-check", "Installing update…", false, None::<&str>)?,
         _ => MenuItem::with_id(app, "update-check", "Check for updates", true, None::<&str>)?,

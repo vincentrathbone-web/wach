@@ -44,7 +44,7 @@ pub struct App {
     placed: Mutex<Vec<(String, rules::Rect)>>,
     /// A WhatsApp link from the browser, waiting for the UI to ask which
     /// account opens it (see `receive_link`, `take_link`).
-    link: Mutex<Option<rules::ChatLink>>,
+    link: Mutex<Option<rules::Incoming>>,
     quitting: AtomicBool,
 }
 
@@ -100,7 +100,7 @@ fn country_code(app: &AppHandle) -> String {
 /// start handed its arguments over). Kept until the UI asks which account
 /// opens it.
 fn receive_link(app: &AppHandle, args: &[String]) -> bool {
-    let Some(link) = args.iter().find_map(|a| rules::parse_link(a)) else { return false };
+    let Some(link) = args.iter().find_map(|a| rules::incoming_link(a)) else { return false };
     let Some(state) = app.try_state::<App>() else { return false };
     #[cfg(debug_assertions)]
     eprintln!("[wach] link: {link:?}");
@@ -114,22 +114,32 @@ fn receive_link(app: &AppHandle, args: &[String]) -> bool {
     true
 }
 
-/// What the UI gets about a link: the link itself, how to show the number,
-/// and the WhatsApp Web page to hand back to `open_link`.
+/// What the UI gets about a link: the link itself, how to show the number
+/// (and any doubt about it), and the page to hand back to `open_link`.
 #[derive(Serialize)]
 struct LinkDto {
     #[serde(flatten)]
     link: rules::ChatLink,
     display: String,
+    warning: Option<&'static str>,
     target: String,
 }
 
-fn link_dto(app: &AppHandle, link: rules::ChatLink) -> LinkDto {
-    let display = match &link {
-        rules::ChatLink::Chat { phone, .. } => rules::show_number(phone, &country_code(app)),
-        _ => String::new(),
+fn link_dto(link: rules::ChatLink) -> LinkDto {
+    let (display, warning) = match &link {
+        rules::ChatLink::Chat { phone, .. } => (rules::show_number(phone), rules::number_warning(phone)),
+        _ => (String::new(), None),
     };
-    LinkDto { target: link.web_url().to_string(), display, link }
+    LinkDto { target: link.web_url().to_string(), display, warning, link }
+}
+
+/// A link from the browser, for the UI: the checked link (if its number is
+/// a valid one) and the number and message exactly as they came.
+#[derive(Serialize)]
+struct IncomingDto {
+    link: Option<LinkDto>,
+    number: String,
+    text: String,
 }
 
 /// A WhatsApp link clicked inside an account (wa.me…): open it there.
@@ -609,23 +619,18 @@ fn reload_account(webview: Webview, app: AppHandle, id: String) -> Result<(), St
 
 /// The WhatsApp link waiting for an account, if any (once).
 #[tauri::command]
-fn take_link(webview: Webview, app: AppHandle, state: State<App>) -> Result<Option<LinkDto>, String> {
+fn take_link(webview: Webview, state: State<App>) -> Result<Option<IncomingDto>, String> {
     ui_only(&webview)?;
-    let link = state.link.lock().unwrap().take();
-    Ok(link.map(|l| link_dto(&app, l)))
+    let incoming = state.link.lock().unwrap().take();
+    Ok(incoming.map(|i| IncomingDto { link: i.link.map(link_dto), number: i.number, text: i.text }))
 }
 
 /// New chat: what the typed number (or pasted link) will open, for the
 /// line under the field. Errors are plain sentences for the person.
 #[tauri::command]
-fn check_chat(webview: Webview, app: AppHandle, input: String, country_code: String) -> Result<LinkDto, String> {
+fn check_chat(webview: Webview, input: String, country_code: String) -> Result<LinkDto, String> {
     ui_only(&webview)?;
-    let link = rules::chat_from_input(&input, &country_code).map_err(String::from)?;
-    let mut dto = link_dto(&app, link);
-    if let rules::ChatLink::Chat { phone, .. } = &dto.link {
-        dto.display = rules::show_number(phone, &country_code);
-    }
-    Ok(dto)
+    rules::chat_from_input(&input, &country_code).map(link_dto).map_err(String::from)
 }
 
 /// Open a chat (or invite, or share) in one account: `target` is a typed
@@ -900,7 +905,7 @@ pub fn run() {
             let account_ids: Vec<String> = cfg.accounts.iter().map(|a| a.id.clone()).collect();
             // Started by the browser for a WhatsApp link: the UI asks which
             // account opens it once it is up (take_link).
-            let start_link = std::env::args().find_map(|a| rules::parse_link(&a));
+            let start_link = std::env::args().find_map(|a| rules::incoming_link(&a));
             app.manage(App {
                 store,
                 cfg: Mutex::new(cfg),

@@ -271,6 +271,30 @@ function renderUpdate() {
   chip.disabled = u.state !== "available";
 }
 
+/** "New: Links open in WACH." → a "New" tag and the rest. */
+function changeItem(line) {
+  const m = /^(new|improved|fixed|changed|removed)\s*:\s*(.+)$/i.exec(line);
+  const kind = m && m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+  return h("li", {}, kind ? h("span", { class: "tag " + kind.toLowerCase(), text: kind }) : null, h("span", { text: m ? m[2] : line }));
+}
+
+/** Before an update installs (chip, tray, Settings): what changed, then Update now or Later. */
+function whatsNewSheet() {
+  const u = S.update;
+  if (u?.state !== "available") return;
+  const notes = u.notes || [];
+  openSheet(`What's new in WACH ${u.version}`, [
+    notes.length
+      ? h("ul", { class: "changes", id: "whats-new" }, notes.map(changeItem))
+      : h("p", { class: "note", text: "Small improvements and fixes." }),
+    h("p", { class: "note", text: "WACH closes, updates and opens again by itself (a few seconds). You stay logged in." }),
+    h("div", { class: "row end" },
+      h("button", { type: "button", class: "btn", text: "Later", onclick: closeSheet }),
+      h("button", { type: "button", class: "btn primary", id: "whats-new-install", text: "Update now", onclick: () => { closeSheet(); installUpdate(); } })),
+  ]);
+  $("#whats-new-install")?.focus();
+}
+
 async function installUpdate() {
   S.update = { state: "installing" };
   renderUpdate();
@@ -499,7 +523,7 @@ function settingsSheet() {
     class: "btn",
     text: S.update?.state === "available" ? `Install ${S.update.version}` : "Check for updates",
     onclick: async () => {
-      if (S.update?.state === "available") return installUpdate();
+      if (S.update?.state === "available") return whatsNewSheet();
       updBtn.disabled = true;
       updText.textContent = "Checking…";
       try { S.update = await invoke("check_update"); } catch (e) { S.update = { state: "error", message: String(e) }; }
@@ -631,10 +655,15 @@ const short = (t, n = 60) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 function linkLine(l) {
   if (l.kind === "join") return "Joins the group from this invite link.";
   if (l.kind === "share") return `Lets you pick a chat to send “${short(l.text)}” to.`;
-  return `Opens a chat with ${l.display}${l.text ? `, with “${short(l.text, 40)}” typed in` : ""}.`;
+  return `Opens your chat with ${l.display} (the one you already have, or a new one)${l.text ? `, with “${short(l.text, 40)}” typed in` : ""}.`;
 }
 
-function newChatSheet() {
+/**
+ * New chat with any number. `from`: a WhatsApp link from the browser
+ * ({ link, number, text } from take_link) fills the boxes in, and the number
+ * is shown exactly as the link had it, so a wrong one is easy to spot and fix.
+ */
+function newChatSheet(from = null) {
   if (!accounts().length) return addSheet();
   let id = defaultAccount();
   const cc = h("input", {
@@ -642,18 +671,26 @@ function newChatSheet() {
     "aria-label": "Country code", title: "Country code, used when the number starts with 0",
     placeholder: "+…", value: S.settings?.country_code ? "+" + S.settings.country_code : "",
   });
-  const num = h("input", { type: "text", id: "chat-number", inputmode: "tel", maxlength: "300", autocomplete: "off", placeholder: "082 123 4567, +44 20…, or a wa.me link" });
-  const msg = h("input", { type: "text", id: "chat-text", maxlength: "1000", autocomplete: "off", placeholder: "Typed in for you; you still press Send" });
-  const line = h("p", { class: "note", text: "The number doesn't need to be saved in your contacts." });
+  // A good link number is a full international one: "+" keeps the country code box out of it.
+  const start = from ? (from.link?.phone ? "+" + from.link.phone : from.number) : "";
+  const num = h("input", { type: "text", id: "chat-number", inputmode: "tel", maxlength: "300", autocomplete: "off", placeholder: "082 123 4567, +44 20…, or a wa.me link", value: start });
+  // A text box keeps the line breaks a link's message may have.
+  const msg = h("textarea", { id: "chat-text", rows: "1", maxlength: "4000", autocomplete: "off", placeholder: "Typed in for you; you still press Send" });
+  msg.value = from?.text || "";
+  const idle = "The number doesn't need to be saved in your contacts.";
+  const line = h("p", { class: "note", id: "chat-line", text: idle });
+  const warn = h("p", { class: "note warn", id: "chat-warn", hidden: true });
   const err = h("p", { class: "error" });
   let seq = 0, ok = false;
   const check = async () => {
     const mine = ++seq;
-    if (!num.value.trim()) { ok = false; line.className = "note"; line.textContent = "The number doesn't need to be saved in your contacts."; return; }
+    warn.hidden = true;
+    if (!num.value.trim()) { ok = false; line.className = "note"; line.textContent = idle; return; }
     try {
       const l = await invoke("check_chat", { input: num.value, countryCode: cc.value });
       if (mine !== seq) return;
       ok = true; line.className = "note"; line.textContent = linkLine(l); err.textContent = "";
+      warn.textContent = l.warning || ""; warn.hidden = !l.warning;
     } catch (e) {
       if (mine !== seq) return;
       ok = false; line.className = "error"; line.textContent = String(e);
@@ -674,28 +711,36 @@ function newChatSheet() {
       err.textContent = String(e);
     }
   };
-  for (const el of [cc, num, msg]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
-  openSheet("New chat", [
-    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), h("div", { class: "row nowrap" }, cc, num), line),
+  for (const el of [cc, num]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  // Enter opens the chat; Shift+Enter starts a new line in the message.
+  msg.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+  const received = from && h("p", { class: "note", id: "chat-received" },
+    "Number in the link: ", h("span", { class: "as-sent", text: from.number }),
+    from.link ? "" : " (not a full number with country code; check it before opening)");
+  openSheet(from ? "Chat from a WhatsApp link" : "New chat", [
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), h("div", { class: "row nowrap" }, cc, num), line, warn, received),
     h("div", { class: "field" }, h("label", { for: "chat-text", text: "Message (optional)" }), msg),
-    accounts().length > 1 ? h("div", { class: "field" }, h("span", { class: "label", text: "From account" }), accountChoice(id, (v) => (id = v))) : null,
+    accounts().length > 1 ? h("div", { class: "field" }, h("span", { class: "label", text: from ? "Which account should start this chat?" : "From account" }), accountChoice(id, (v) => (id = v))) : null,
     h("p", { class: "note", text: "WhatsApp reloads that account to open the chat (a few seconds)." }),
     err,
     h("div", { class: "row end" },
       h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet }),
       h("button", { type: "button", class: "btn primary", id: "chat-open", text: "Open chat", onclick: submit })),
   ].filter(Boolean)); // replaceChildren would print null as text
-  num.focus();
+  if (start) check();
+  // From a link: the account choice is the question, so it takes the keyboard.
+  (from && accounts().length > 1 ? $("#sheet .list-item[aria-checked='true']") : num)?.focus();
 }
 
-/** A WhatsApp link from the browser is waiting in Rust: pick the account. */
+/**
+ * A WhatsApp link from the browser is waiting in Rust. A chat link (with a
+ * number, good or not) opens the New chat box, filled in; invites and shares
+ * only ask for the account.
+ */
 async function takeLink() {
   let l = null;
   try { l = await invoke("take_link"); } catch (e) { console.error("take_link", e); }
-  if (l) linkSheet(l);
-}
-
-function linkSheet(l) {
+  if (!l) return;
   if (!accounts().length) {
     return openSheet("Open WhatsApp link", [
       h("p", { class: "note", text: "Add your WhatsApp account first, then click the link again." }),
@@ -704,6 +749,16 @@ function linkSheet(l) {
         h("button", { type: "button", class: "btn primary", text: "Add account", onclick: addSheet })),
     ]);
   }
+  if (l.number) {
+    // One account and a good number: nothing to choose or check.
+    if (accounts().length === 1 && l.link) return linkSheet(l.link);
+    return newChatSheet(l);
+  }
+  if (l.link) linkSheet(l.link);
+}
+
+/** Invites and shares (and a chat link with only one account). */
+function linkSheet(l) {
   const err = h("p", { class: "error" });
   const open = async (id) => {
     try {
@@ -753,7 +808,7 @@ function wire() {
   $("#btn-add").onclick = addSheet;
   $("#btn-settings").onclick = settingsSheet;
   $("#btn-theme").onclick = themeSheet;
-  $("#btn-new").onclick = newChatSheet;
+  $("#btn-new").onclick = () => newChatSheet();
 
   $("#titlebar").addEventListener("mousedown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
@@ -850,7 +905,8 @@ async function main() {
   await listen("link", takeLink);
   await listen("settings", (s) => { S.settings = s; renderStatus(); });
   await listen("update", (u) => { S.update = u; renderUpdate(); });
-  $("#update-chip").onclick = installUpdate;
+  $("#update-chip").onclick = whatsNewSheet;
+  await listen("whats-new", whatsNewSheet);
   await listen("window-state", ({ maximized }) => {
     if (S.maximized !== maximized) { S.maximized = maximized; render(); }
   });
@@ -862,7 +918,7 @@ async function main() {
       window.WACH_SELFTEST({
         S, L, invoke, listen, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         swapPanes, toggleSplit, showInFocused, onShortcut, settingsSheet, closeSheet, commit, themeSheet, setTheme,
-        newChatSheet,
+        newChatSheet, whatsNewSheet, renderUpdate,
       }).catch((e) => invoke("debug_log", { line: "FAIL crashed: " + e }));
     document.head.append(s);
   } else {

@@ -2,11 +2,23 @@
 
 Notes for whoever picks this up next (a person or a new Claude session). Short on purpose: the plan and progress table are in [PLAN.md](PLAN.md), the look in [DESIGN.md](DESIGN.md).
 
-Last updated: 2026-12-03 (v0.4.0 released: WhatsApp links from the browser + New chat with any number; the user still has to update in-app and check a real chat)
+Last updated: 2026-12-03 17:40 (0.4.1 work built and tested, not released: link pop-up shows the number, What's new before updates. **Open bug:** on the user's 0.4.0, picking an account for a link reloads it but the chat doesn't open; cause not found yet, see below)
+
+## Link pop-up with the number, What's new before updates (built 2026-12-03, not released)
+
+- **User report on 0.4.0 (2026-12-03):** the browser hand-over works and the account choice shows, but after picking an account WhatsApp reloads and **no chat opens**. Not yet known whether New chat (same `/send` page) opens chats on the real accounts.
+- **What was checked:** WhatsApp's own "Continue to WhatsApp Web" button on api.whatsapp.com uses exactly the page WACH loads (`https://web.whatsapp.com/send/?phone=…&text=…`). WhatsApp Web's code (read live from the test copy, see the next point): the App's `componentDidMount` parses `window.location.href` with `WAWebApiParse.parseAPICmd` (`…/send/?\?(.+)`, slash optional; `phone` → digits + `@c.us`), waits for `waitForABPropConfigsReady`, then `$16(cmd)`: runs it when the main screen is ready (`X({cmdAndData, isExternal:true})`), else keeps it in `state.apiCmd` for later; then `history.replaceState(…, "/")`. So the chat request survives a cold load. **Lead (not proven):** `mdReloadPageOnTakeOver` does `window.location.reload()`; if WhatsApp's take-over step fires after that `replaceState`, the reload is at `/` and the chat is lost, which matches "reloads, no chat". Logged-out test accounts never pass the AB-props wait, so the last step can't be seen on test data: it needs a logged-in account.
+- **Reading WhatsApp Web's code in the test copy:** start the debug build with `WACH_DATA_DIR=D:\wtest3` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=0`; each WebView2 browser writes its port to `<folder>\EBWebView\DevToolsActivePort` (`D:\wtest3\wv\…` = accounts, `D:\wtest3\ui\…` = WACH's UI). The account pages only show via the browser endpoint's `Target.getTargets` (separate profiles), not `/json`. Then `Runtime.evaluate` can fetch the page's own scripts (`performance.getEntriesByType("resource")`) and search them. The built-in browser can't load WhatsApp Web ("works with Google Chrome 100+"), and plain `curl` gets HTTP 400.
+- **Chat links now open the New chat sheet, filled in** (`newChatSheet(from)` in app.js): the number box holds the link's number, "Number in the link: …" shows it exactly as it came, the line under the box says what will open, then the same account choice and Open chat as New chat. Invites and shares keep the small chooser; one account + valid number still opens at once.
+- **Wrong numbers in links are no longer dropped:** `rules::incoming_link` → `Incoming { link: Option<ChatLink>, number, text }` (number as received, control characters dropped, max 40 characters). A local number (`wa.me/0821234567`) gets the country code in the sheet; letters show the error. `App.link` holds an `Incoming`; `take_link` returns `IncomingDto`.
+- **Numbers:** `show_number` now splits off any known calling code (`split_calling_code`, relies on calling codes never starting with another one, which a unit test checks); `number_warning` flags a number whose start is no known code (`LinkDto.warning`, shown as `.note.warn`, still allowed). The message box is a textarea so a link's line breaks survive.
+- **What's new before updates:** `update::Status::Available { version, notes }`; `notes = rules::release_notes(update.body)` (one line per "- " bullet, max 12 × 140 characters). The title-bar chip, the tray's "Install update" (now shows the window and emits `whats-new`) and Settings' Install button open the What's new sheet; Update now installs. It shows from the version *after* 0.4.1 (the running copy's UI shows it), so 0.4.0 → 0.4.1 still installs on one click.
+- **Release notes from the Changelog:** `release.ps1` without `-Notes` uses the `Changelog.md` bullets added since the last tag (`git diff <last tag> -- Changelog.md`), so keep them short and "New: / Improved: / Fixed:".
+- **Tested:** unit tests 28; self-test **84 pass, 1 skip** (new: unknown-code warning, foreign display, link → filled-in sheet with the number as received and line breaks, local-number and letters links, What's new tags/focus/Later). Screenshots of both sheets checked (`WACH_SELFTEST_SHEET=link` / `whats-new`).
 
 ## WhatsApp links from the browser, New chat with any number (released in v0.4.0, 2026-12-03)
 
-- v0.4.0 published (installer, .sig, latest.json). The installed 0.3.1 was quit for the build; when the user starts it again it should offer "Update 0.4.0 ready · Restart".
+- v0.4.0 published (installer, .sig, latest.json). The user updated in-app; the browser hand-over and the account choice work, the chat itself doesn't open (see above).
 
 - **How wa.me reaches a desktop app** (checked live 2026-12-03): a wa.me link opens `api.whatsapp.com/send/?phone=…` in the browser, and that page calls `whatsapp://send/?phone=…&text=…&type=phone_number&app_absent=0` on load. Group invites (`chat.whatsapp.com/<code>`) call `whatsapp://chat/?code=…`. The browser asks "Open WACH?" once (tick "Always allow"). An `https://wa.me` link can't go straight to an app: Windows only does that for packaged apps whose domain (Meta's) vouches for them.
 - **Registration** (`platform.rs`, `register_links`): `HKCU\Software\Classes\whatsapp` → `"<exe>" "%1"` (same form as Tauri's deep links), plus ProgId `WACH.Url.whatsapp`, `HKCU\Software\app.wach.desktop\Capabilities` and `RegisteredApplications\WACH`, so WACH shows in Windows' Default apps. **Not** under `Software\wach`: that is the installer's own key (`Software\wach\WACH` holds the install path). Release builds register at every start when the setting `open_links` is on (default on), but never replace another program's handler then; turning the setting on in Settings does replace it. `link_owner` reads UserChoiceLatest / UserChoice first (a choice made in Windows Settings wins), then the plain handler; Settings shows "Choose WACH in Windows Settings" (`ms-settings:defaultapps?registeredAppUser=WACH`) when another app holds the links.
@@ -38,7 +50,7 @@ Last updated: 2026-12-03 (v0.4.0 released: WhatsApp links from the browser + New
 - **The main window is now always created transparent** (for Glass). Watch for: a flash of desktop at the edges while resizing fast, or anything odd with the window shadow. Not seen in testing.
 - Glass see-through needs Windows 11 (`platform::glass_supported`, build ≥ 22000); otherwise solid (`data-solid`).
 - Tested: unit tests (theme list ↔ tokens.css), self-test 51/51 (10 new theme checks), screenshots of all six themes and of the picker in the real app.
-- Self-test can leave the theme picker open: `WACH_SELFTEST_SHEET=theme`.
+- Self-test can leave a sheet open for a screenshot: `WACH_SELFTEST_SHEET=theme`, `new-chat`, `link` (a wa.me link from the browser) or `whats-new`.
 
 ## Release state
 
@@ -91,7 +103,8 @@ Saves ~150 MB with 3 accounts and fewer Task Manager rows. Trade-offs: a crash o
 | 5 · Installer | Done — installed on this PC; clean-user test left |
 | 6 · Updates, tray, autostart (0.2.0) | Done — public repo, v0.2.0 → v0.2.2; self-update from 0.2.0 to 0.2.2 worked on the user's PC |
 | 7 · Themes (0.3.0) | Released v0.3.0; installed 0.2.2 offers it |
-| 8 · Links from the browser, New chat (0.4.0) | Released v0.4.0. Next: the user updates in-app and checks a real wa.me link and New chat on a logged-in account |
+| 8 · Links from the browser, New chat (0.4.0) | Released v0.4.0; hand-over and account choice work on the user's PC, **the chat doesn't open** after the reload (cause open) |
+| 8b · Link pop-up with the number, What's new (0.4.1) | Built and tested, not released |
 
 ## How to build, run and test
 
