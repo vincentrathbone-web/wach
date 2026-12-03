@@ -1,6 +1,6 @@
 [package]
 name = "wach"
-version = "0.4.2"
+version = "0.4.3"
 description = "Several WhatsApp Web accounts side by side, each fully separate."
 edition = "2024"
 rust-version = "1.90"
