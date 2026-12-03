@@ -128,6 +128,7 @@ function onShortcut(s) {
     case "other-pane": return otherPane();
     case "swap": return split() && swapPanes();
     case "account": { const a = accounts()[s.n - 1]; if (a) showInFocused(a.id); return; }
+    case "new-chat": return newChatSheet();
   }
 }
 
@@ -453,6 +454,29 @@ function settingsSheet() {
     auto.checked = !!S.settings?.autostart;
   });
 
+  // WhatsApp links from the browser (wa.me…) → WACH.
+  const links = h("input", { type: "checkbox", id: "set-links", checked: !!S.settings?.open_links });
+  const linkNote = h("p", { class: "note" });
+  const linkBtn = h("button", { type: "button", class: "btn", text: "Choose WACH in Windows Settings", onclick: () => invoke("open_default_apps") });
+  const renderLinks = () => {
+    const s = S.settings || {};
+    linkBtn.hidden = !(s.open_links && s.links === "other");
+    linkNote.textContent = !s.open_links
+      ? "WhatsApp links open WhatsApp Web in your browser."
+      : s.links === "wach"
+        ? "Click a wa.me link in your browser and WACH asks which account opens the chat. Your browser asks once first: tick “Always allow”."
+        : s.links === "other"
+          ? "Windows is set to open WhatsApp links with another app. Pick WACH for WhatsApp links in Windows Settings."
+          : "Windows hasn't given WhatsApp links to WACH yet. Turn this off and on again.";
+  };
+  renderLinks();
+  links.addEventListener("change", async () => {
+    try { S.settings = await invoke("set_settings", { openLinks: links.checked }); err.textContent = ""; }
+    catch (e) { err.textContent = String(e); }
+    links.checked = !!S.settings?.open_links;
+    renderLinks();
+  });
+
   const mu = S.settings?.muted_until || 0;
   const current = !muted() ? "off" : mu >= Number.MAX_SAFE_INTEGER ? "forever" : "hour";
   const muteSeg = h("div", { class: "segmented wide", role: "group", "aria-label": "Mute all notifications" },
@@ -490,10 +514,15 @@ function settingsSheet() {
   const keys = [
     ["Ctrl+\\", "Single / split"], ["Ctrl+Tab", "Other pane"], ["Ctrl+U", "Swap panes"],
     ["Ctrl+1…9", "Account 1–9 in this pane"], ["Ctrl + / − / 0", "Zoom this account"], ["Ctrl+click", "Open in the other pane"],
+    ["Ctrl+N", "New chat with any number"],
   ];
   openSheet("Settings", [
     h("label", { class: "toggle", for: "set-tray" }, h("span", { text: "Closing the window keeps WACH in the tray" }), tray),
     h("label", { class: "toggle", for: "set-auto" }, h("span", { text: "Start with Windows (in the tray, accounts load in the background)" }), auto),
+    h("div", {},
+      h("label", { class: "toggle", for: "set-links" }, h("span", { text: "Open WhatsApp links (wa.me) in WACH" }), links),
+      linkNote,
+      h("div", { class: "row" }, linkBtn)),
     h("div", { class: "field" }, h("span", { class: "label", text: "Notifications from all accounts" }), muteSeg),
     h("div", { class: "field" }, h("label", { for: "set-glow", text: "Glow" }), glow),
     h("div", { class: "list" }, keys.map(([k, t]) => h("div", { class: "toggle" }, h("span", { text: t }), h("kbd", { text: k })))),
@@ -559,6 +588,148 @@ function themeSheet() {
   ]);
 }
 
+// ------------------------------------------------------------ new chat & WhatsApp links
+// WhatsApp Web opens a chat from its own /send page, so opening one = Rust
+// reloads that account on the page. Nothing is put into WhatsApp's page.
+
+/** Where a new chat starts by default: the focused pane's account. */
+const defaultAccount = () => (acc(sideId(L().focused)) ? sideId(L().focused) : accounts()[0]?.id || null);
+
+function accountMeta(a) {
+  if (a.id === sideId(L().focused)) return "this pane";
+  if (split() && a.id === sideId(1 - L().focused)) return "other pane";
+  return S.unread[a.id] ? `${S.unread[a.id]} unread` : "";
+}
+
+function accountRow(a, attrs) {
+  return h("button", { type: "button", class: "list-item", "data-color": a.color, "data-id": a.id, ...attrs },
+    h("span", { class: "avatar", text: initial(a.name) }),
+    h("span", { text: a.name }),
+    h("span", { class: "meta", text: accountMeta(a) }));
+}
+
+/** One-of-many account choice (New chat). */
+function accountChoice(selected, onPick) {
+  const wrap = h("div", { class: "list", role: "radiogroup", "aria-label": "From account" });
+  for (const a of accounts()) {
+    wrap.append(accountRow(a, {
+      role: "radio",
+      "aria-checked": String(a.id === selected),
+      onclick: (e) => {
+        $$(".list-item", wrap).forEach((b) => b.setAttribute("aria-checked", "false"));
+        e.currentTarget.setAttribute("aria-checked", "true");
+        onPick(a.id);
+      },
+    }));
+  }
+  return wrap;
+}
+
+const short = (t, n = 60) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+
+/** The line under the number: what pressing "Open chat" will do. */
+function linkLine(l) {
+  if (l.kind === "join") return "Joins the group from this invite link.";
+  if (l.kind === "share") return `Lets you pick a chat to send “${short(l.text)}” to.`;
+  return `Opens a chat with ${l.display}${l.text ? `, with “${short(l.text, 40)}” typed in` : ""}.`;
+}
+
+function newChatSheet() {
+  if (!accounts().length) return addSheet();
+  let id = defaultAccount();
+  const cc = h("input", {
+    type: "text", id: "chat-cc", class: "short", inputmode: "tel", maxlength: "4", autocomplete: "off",
+    "aria-label": "Country code", title: "Country code, used when the number starts with 0",
+    placeholder: "+…", value: S.settings?.country_code ? "+" + S.settings.country_code : "",
+  });
+  const num = h("input", { type: "text", id: "chat-number", inputmode: "tel", maxlength: "300", autocomplete: "off", placeholder: "082 123 4567, +44 20…, or a wa.me link" });
+  const msg = h("input", { type: "text", id: "chat-text", maxlength: "1000", autocomplete: "off", placeholder: "Typed in for you; you still press Send" });
+  const line = h("p", { class: "note", text: "The number doesn't need to be saved in your contacts." });
+  const err = h("p", { class: "error" });
+  let seq = 0, ok = false;
+  const check = async () => {
+    const mine = ++seq;
+    if (!num.value.trim()) { ok = false; line.className = "note"; line.textContent = "The number doesn't need to be saved in your contacts."; return; }
+    try {
+      const l = await invoke("check_chat", { input: num.value, countryCode: cc.value });
+      if (mine !== seq) return;
+      ok = true; line.className = "note"; line.textContent = linkLine(l); err.textContent = "";
+    } catch (e) {
+      if (mine !== seq) return;
+      ok = false; line.className = "error"; line.textContent = String(e);
+    }
+  };
+  num.addEventListener("input", check);
+  cc.addEventListener("input", check);
+  const submit = async () => {
+    await check();
+    if (!ok) { if (!num.value.trim()) { line.className = "error"; line.textContent = "Type a phone number."; } num.focus(); return; }
+    try {
+      await invoke("open_link", { id, target: num.value, text: msg.value.trim() || null, countryCode: cc.value });
+      const code = (cc.value.match(/\d+/) || [""])[0];
+      if (code && S.settings) S.settings.country_code = code;
+      closeSheet();
+      showInFocused(id);
+    } catch (e) {
+      err.textContent = String(e);
+    }
+  };
+  for (const el of [cc, num, msg]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  openSheet("New chat", [
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), h("div", { class: "row nowrap" }, cc, num), line),
+    h("div", { class: "field" }, h("label", { for: "chat-text", text: "Message (optional)" }), msg),
+    accounts().length > 1 ? h("div", { class: "field" }, h("span", { class: "label", text: "From account" }), accountChoice(id, (v) => (id = v))) : null,
+    h("p", { class: "note", text: "WhatsApp reloads that account to open the chat (a few seconds)." }),
+    err,
+    h("div", { class: "row end" },
+      h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet }),
+      h("button", { type: "button", class: "btn primary", id: "chat-open", text: "Open chat", onclick: submit })),
+  ].filter(Boolean)); // replaceChildren would print null as text
+  num.focus();
+}
+
+/** A WhatsApp link from the browser is waiting in Rust: pick the account. */
+async function takeLink() {
+  let l = null;
+  try { l = await invoke("take_link"); } catch (e) { console.error("take_link", e); }
+  if (l) linkSheet(l);
+}
+
+function linkSheet(l) {
+  if (!accounts().length) {
+    return openSheet("Open WhatsApp link", [
+      h("p", { class: "note", text: "Add your WhatsApp account first, then click the link again." }),
+      h("div", { class: "row end" },
+        h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet }),
+        h("button", { type: "button", class: "btn primary", text: "Add account", onclick: addSheet })),
+    ]);
+  }
+  const err = h("p", { class: "error" });
+  const open = async (id) => {
+    try {
+      await invoke("open_link", { id, target: l.target });
+      closeSheet();
+      showInFocused(id);
+    } catch (e) {
+      err.textContent = String(e);
+      if (!S.sheet) openSheet("Couldn't open the link", [err, h("div", { class: "row end" }, h("button", { type: "button", class: "btn primary", text: "Close", onclick: closeSheet }))]);
+    }
+  };
+  // One account: nothing to choose.
+  if (accounts().length === 1) return open(accounts()[0].id);
+  const title = { chat: `Chat with ${l.display}`, join: "Join a group", share: "Share a message" }[l.kind];
+  const ask = { chat: "Which account should start this chat?", join: "Which account should join the group?", share: "Which account should send it?" }[l.kind];
+  const first = defaultAccount();
+  openSheet(title, [
+    h("p", { class: "note", text: ask }),
+    l.text ? h("p", { class: "quote", text: l.text }) : null,
+    h("div", { class: "list" }, accounts().map((a) => accountRow(a, { class: "list-item" + (a.id === first ? " current" : ""), onclick: () => open(a.id) }))),
+    err,
+    h("div", { class: "row end" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet })),
+  ].filter(Boolean));
+  $("#sheet .list-item.current")?.focus();
+}
+
 function updateLine() {
   const u = S.update || { state: "idle" };
   switch (u.state) {
@@ -582,6 +753,7 @@ function wire() {
   $("#btn-add").onclick = addSheet;
   $("#btn-settings").onclick = settingsSheet;
   $("#btn-theme").onclick = themeSheet;
+  $("#btn-new").onclick = newChatSheet;
 
   $("#titlebar").addEventListener("mousedown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
@@ -629,8 +801,10 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && S.sheet) return closeSheet();
     if (!e.ctrlKey || e.altKey) return;
-    const map = { "\\": "toggle-split", Tab: "other-pane", u: "swap", U: "swap" };
-    if (map[e.key]) { e.preventDefault(); onShortcut({ action: map[e.key] }); }
+    // Same keys as shortcuts.rs (which handles them inside WhatsApp panes).
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key; // Caps Lock
+    const map = e.shiftKey ? { Tab: "other-pane" } : { "\\": "toggle-split", Tab: "other-pane", u: "swap", n: "new-chat" };
+    if (map[key]) { e.preventDefault(); onShortcut({ action: map[key] }); }
     else if (/^[1-9]$/.test(e.key)) { e.preventDefault(); onShortcut({ action: "account", n: Number(e.key) }); }
   });
   $("#sheet").addEventListener("mousedown", (e) => { if (e.target.id === "sheet") closeSheet(); });
@@ -673,6 +847,7 @@ async function main() {
     setTimeout(() => { delete S.crashed[id]; render(); }, reloading ? 6000 : 30000);
   });
   await listen("relayout", () => place());
+  await listen("link", takeLink);
   await listen("settings", (s) => { S.settings = s; renderStatus(); });
   await listen("update", (u) => { S.update = u; renderUpdate(); });
   $("#update-chip").onclick = installUpdate;
@@ -687,8 +862,12 @@ async function main() {
       window.WACH_SELFTEST({
         S, L, invoke, listen, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         swapPanes, toggleSplit, showInFocused, onShortcut, settingsSheet, closeSheet, commit, themeSheet, setTheme,
+        newChatSheet,
       }).catch((e) => invoke("debug_log", { line: "FAIL crashed: " + e }));
     document.head.append(s);
+  } else {
+    // Started by the browser for a WhatsApp link.
+    takeLink();
   }
 }
 

@@ -84,6 +84,7 @@
   --size-marker-h: 16px;
   --size-swatch: 32px;
   --size-input: 36px;
+  --size-input-short: 76px; /* country code in New chat */
   --size-button: 36px;
   --size-sheet: 420px;
   --size-divider: 8px;

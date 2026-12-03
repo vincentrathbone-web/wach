@@ -41,7 +41,10 @@ Design canvas (all options, private link): https://claude.ai/artifact/H6ZXDkxhxb
 - **Status bar:** connection summary on the left (adds "· notifications muted" while muted), the main shortcuts on the right.
 - **Update chip:** when an update is ready, an "Update x ready · Restart" pill appears in the **title bar, right after the logo and "WACH"** (tokens only; moved there from the status bar in 0.2.2 at the user's request). Clicking it installs.
 - **Settings sheet (0.2.0):** Start with Windows checkbox; notifications as a wide segmented control (On / Mute 1 hour / Mute until I turn them on); update row with a "Check for updates" / "Install" button, an error line and the version.
-- **Tray menu (0.2.0):** accounts with unread ("Name  (n)", click opens), Mute submenu, Start with Windows check, Check for updates / Install update, Show, Quit.
+- **Tray menu (0.2.0):** accounts with unread ("Name  (n)", click opens), Mute submenu, Start with Windows check, Check for updates / Install update, Show, Quit. Since 0.4: "New chat with a number…" after the accounts.
+- **New chat (0.4):** the rail's "New chat" icon (`#i-new`, a bubble with a plus) sits just above Theme; `Ctrl+N` and the tray open the same sheet. Sheet: country code box (`--size-input-short`) + number in one row, a line under it that says what will open (turns into the error text when the number is wrong), optional message, "From account" list (radio rows, the focused pane's account picked), note that WhatsApp reloads the account, Cancel / **Open chat**.
+- **Link chooser (0.4):** when a WhatsApp link comes from the browser and there are several accounts: title "Chat with +27 821234567" (or "Join a group" / "Share a message"), the question, the link's message as a quote (`.quote`: bar on the left, muted text, scrolls past three lines), one row per account with "this pane" / "other pane" / unread on the right; the focused pane's account has the focus ring. One click opens it. With one account there is no chooser.
+- **Settings (0.4):** "Open WhatsApp links (wa.me) in WACH" checkbox under Start with Windows, with a one-line status below it and, only when another app holds the links, a "Choose WACH in Windows Settings" button. `Ctrl+N` added to the shortcut list and the status bar.
 - Narrow windows (below about 700 px wide): Split turns into Single on its own and comes back when there is room.
 
 ### Behaviour
@@ -54,6 +57,8 @@ Design canvas (all options, private link): https://claude.ai/artifact/H6ZXDkxhxb
 | `Ctrl+Tab` | Move focus to the other pane. |
 | `Ctrl+U` | Swap the two panes. |
 | `Ctrl+1`…`Ctrl+9` | Account 1–9 into the focused pane. |
+| `Ctrl+N` | New chat with any number (also inside a WhatsApp pane; WhatsApp's own new chat stays `Ctrl+Alt+N`). |
+| WhatsApp link from the browser | Chooser: which account opens it (none with one account); the chat opens in the focused pane. |
 | Drag the divider | Resize the panes (saved; double-click resets to 50/50). |
 | Close pane | Back to Single with the other pane. |
 

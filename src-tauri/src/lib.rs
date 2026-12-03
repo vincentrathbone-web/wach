@@ -42,6 +42,9 @@ pub struct App {
     reloads: Mutex<HashMap<String, Vec<u64>>>,
     /// Last pane rectangles from the UI, so late-starting webviews can be placed.
     placed: Mutex<Vec<(String, rules::Rect)>>,
+    /// A WhatsApp link from the browser, waiting for the UI to ask which
+    /// account opens it (see `receive_link`, `take_link`).
+    link: Mutex<Option<rules::ChatLink>>,
     quitting: AtomicBool,
 }
 
@@ -62,13 +65,92 @@ pub(crate) fn now_secs() -> u64 {
 struct SettingsDto {
     autostart: bool,
     muted_until: u64,
+    /// The "open WhatsApp links in WACH" setting.
+    open_links: bool,
+    /// Who opens WhatsApp links right now (Windows may have picked another app).
+    links: platform::LinkOwner,
+    /// Country code for local numbers in New chat (digits; may be empty).
+    country_code: String,
 }
 
 fn settings_dto(app: &AppHandle) -> SettingsDto {
+    let (muted_until, open_links) = {
+        let state = app.state::<App>();
+        let cfg = state.cfg.lock().unwrap();
+        (cfg.settings.muted_until, cfg.settings.open_links)
+    };
     SettingsDto {
         autostart: platform::autostart_enabled(),
-        muted_until: app.state::<App>().cfg.lock().unwrap().settings.muted_until,
+        muted_until,
+        open_links,
+        links: platform::link_owner(platform::LINK_SCHEME),
+        country_code: country_code(app),
     }
+}
+
+/// The saved country code, else the one of Windows' region.
+fn country_code(app: &AppHandle) -> String {
+    let saved = app.state::<App>().cfg.lock().unwrap().settings.country_code.clone();
+    if saved.is_empty() { platform::region_calling_code().unwrap_or_default().to_string() } else { saved }
+}
+
+// ---------------------------------------------------------------- WhatsApp links
+
+/// A WhatsApp link on a command line (the browser started us, or a second
+/// start handed its arguments over). Kept until the UI asks which account
+/// opens it.
+fn receive_link(app: &AppHandle, args: &[String]) -> bool {
+    let Some(link) = args.iter().find_map(|a| rules::parse_link(a)) else { return false };
+    let Some(state) = app.try_state::<App>() else { return false };
+    #[cfg(debug_assertions)]
+    eprintln!("[wach] link: {link:?}");
+    *state.link.lock().unwrap() = Some(link);
+    show_window(app);
+    // The chooser takes the keyboard (not a WhatsApp pane).
+    if let Some(ui) = app.get_webview("ui") {
+        let _ = ui.set_focus();
+    }
+    let _ = app.emit_to("ui", "link", ());
+    true
+}
+
+/// What the UI gets about a link: the link itself, how to show the number,
+/// and the WhatsApp Web page to hand back to `open_link`.
+#[derive(Serialize)]
+struct LinkDto {
+    #[serde(flatten)]
+    link: rules::ChatLink,
+    display: String,
+    target: String,
+}
+
+fn link_dto(app: &AppHandle, link: rules::ChatLink) -> LinkDto {
+    let display = match &link {
+        rules::ChatLink::Chat { phone, .. } => rules::show_number(phone, &country_code(app)),
+        _ => String::new(),
+    };
+    LinkDto { target: link.web_url().to_string(), display, link }
+}
+
+/// A WhatsApp link clicked inside an account (wa.me…): open it there.
+/// Later, not inside WebView2's navigation event.
+pub(crate) fn open_in_account(app: &AppHandle, id: &str, link: rules::ChatLink) {
+    let (app2, id) = (app.clone(), id.to_string());
+    let _ = app.run_on_main_thread(move || {
+        if let Some(wv) = accounts::get(&app2, &id) {
+            let _ = wv.navigate(link.web_url());
+        }
+    });
+}
+
+/// Turn "open WhatsApp links in WACH" on or off. Turning it on takes the
+/// links over even from another program (the person asked for it).
+fn set_open_links(app: &AppHandle, on: bool) -> Result<(), String> {
+    let r = if on { platform::register_links(platform::LINK_SCHEME, true) } else { platform::unregister_links(platform::LINK_SCHEME) };
+    let state = app.state::<App>();
+    state.cfg.lock().unwrap().settings.open_links = on;
+    state.save();
+    r
 }
 
 /// Tell the UI and the tray that a setting changed elsewhere.
@@ -155,10 +237,21 @@ pub(crate) fn show_window(app: &AppHandle) {
 pub(crate) fn on_shortcut(app: &AppHandle, from: Option<&str>, action: Action) {
     match (action, from) {
         (Action::ZoomIn | Action::ZoomOut | Action::ZoomReset, Some(id)) => zoom(app, id, action),
+        (Action::NewChat, _) => new_chat(app),
         _ => {
             let _ = app.emit_to("ui", "shortcut", action);
         }
     }
+}
+
+/// Ctrl+N, the rail button's tray twin: the New chat sheet. Its fields need
+/// the keyboard, which may sit in a WhatsApp pane right now.
+pub(crate) fn new_chat(app: &AppHandle) {
+    show_window(app);
+    if let Some(ui) = app.get_webview("ui") {
+        let _ = ui.set_focus();
+    }
+    let _ = app.emit_to("ui", "shortcut", Action::NewChat);
 }
 
 fn zoom(app: &AppHandle, id: &str, action: Action) {
@@ -514,6 +607,107 @@ fn reload_account(webview: Webview, app: AppHandle, id: String) -> Result<(), St
     }
 }
 
+/// The WhatsApp link waiting for an account, if any (once).
+#[tauri::command]
+fn take_link(webview: Webview, app: AppHandle, state: State<App>) -> Result<Option<LinkDto>, String> {
+    ui_only(&webview)?;
+    let link = state.link.lock().unwrap().take();
+    Ok(link.map(|l| link_dto(&app, l)))
+}
+
+/// New chat: what the typed number (or pasted link) will open, for the
+/// line under the field. Errors are plain sentences for the person.
+#[tauri::command]
+fn check_chat(webview: Webview, app: AppHandle, input: String, country_code: String) -> Result<LinkDto, String> {
+    ui_only(&webview)?;
+    let link = rules::chat_from_input(&input, &country_code).map_err(String::from)?;
+    let mut dto = link_dto(&app, link);
+    if let rules::ChatLink::Chat { phone, .. } = &dto.link {
+        dto.display = rules::show_number(phone, &country_code);
+    }
+    Ok(dto)
+}
+
+/// Open a chat (or invite, or share) in one account: `target` is a typed
+/// number, a pasted link, or the page `take_link` gave. WhatsApp Web
+/// reloads on that page and opens the chat; no script goes into it.
+#[tauri::command]
+fn open_link(
+    webview: Webview,
+    app: AppHandle,
+    state: State<App>,
+    id: String,
+    target: String,
+    text: Option<String>,
+    country_code: Option<String>,
+) -> Result<(), String> {
+    ui_only(&webview)?;
+    let typed_cc = country_code.as_deref().and_then(rules::country_code_digits);
+    let cc = typed_cc.clone().unwrap_or_else(|| country_code_fallback(&app, country_code.as_deref()));
+    let mut link = rules::chat_from_input(&target, &cc).map_err(String::from)?;
+    if let Some(t) = text {
+        link.set_text(&t);
+    }
+    let wv = accounts::get(&app, &id).ok_or("That account isn't running. Reload it and try again.")?;
+    wv.navigate(link.web_url()).map_err(|e| e.to_string())?;
+    // Remember the country code typed in New chat for next time.
+    if let Some(cc) = typed_cc {
+        let changed = {
+            let mut cfg = state.cfg.lock().unwrap();
+            let c = cfg.settings.country_code != cc;
+            cfg.settings.country_code = cc;
+            c
+        };
+        if changed {
+            state.save();
+        }
+    }
+    Ok(())
+}
+
+/// No usable country code typed: an empty box means "none" (numbers must
+/// then carry their own); no box at all (the link chooser) means the saved one.
+fn country_code_fallback(app: &AppHandle, typed: Option<&str>) -> String {
+    match typed {
+        Some(_) => String::new(),
+        None => country_code(app),
+    }
+}
+
+/// Windows Settings → Default apps → WACH.
+#[tauri::command]
+fn open_default_apps(webview: Webview) -> Result<(), String> {
+    ui_only(&webview)?;
+    platform::open_default_apps();
+    Ok(())
+}
+
+/// Debug builds only: link plumbing for the self-test.
+/// "incoming" acts as if the browser started WACH with `arg`; "navs" lists
+/// each account's last navigation; "roundtrip" registers and removes a
+/// throwaway link type; "autostart-foreign" tells whether a start-up entry
+/// of another WACH copy exists (the self-test must not touch it then).
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn debug_link(webview: Webview, app: AppHandle, action: String, arg: Option<String>) -> Result<serde_json::Value, String> {
+    ui_only(&webview)?;
+    match action.as_str() {
+        "incoming" => Ok(serde_json::json!(receive_link(&app, &[arg.unwrap_or_default()]))),
+        "navs" => Ok(serde_json::json!(*accounts::LAST_NAV.lock().unwrap())),
+        "roundtrip" => {
+            use platform::{LinkOwner, TEST_SCHEME, link_owner, register_links, unregister_links};
+            let before = link_owner(TEST_SCHEME);
+            register_links(TEST_SCHEME, false)?;
+            let on = link_owner(TEST_SCHEME);
+            unregister_links(TEST_SCHEME)?;
+            let off = link_owner(TEST_SCHEME);
+            Ok(serde_json::json!({ "ok": before == LinkOwner::Nobody && on == LinkOwner::Wach && off == LinkOwner::Nobody, "before": before, "on": on, "off": off }))
+        }
+        "autostart-foreign" => Ok(serde_json::json!(platform::autostart_foreign())),
+        _ => Err("unknown".into()),
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn set_settings(
@@ -525,6 +719,7 @@ fn set_settings(
     autostart: Option<bool>,
     mute: Option<String>,
     theme: Option<String>,
+    open_links: Option<bool>,
 ) -> Result<SettingsDto, String> {
     ui_only(&webview)?;
     let new_theme = match theme.as_deref() {
@@ -555,6 +750,9 @@ fn set_settings(
     }
     if let Some(on) = autostart {
         set_autostart(&app, on)?;
+    }
+    if let Some(on) = open_links {
+        set_open_links(&app, on)?;
     }
     Ok(settings_dto(&app))
 }
@@ -638,7 +836,7 @@ macro_rules! commands {
         tauri::generate_handler![
             get_state, add_account, update_account, remove_account, move_account, set_layout,
             place_panes, focus_account, reload_account, set_settings, window_cmd, window_resize,
-            check_update, install_update
+            check_update, install_update, take_link, check_chat, open_link, open_default_apps
             $(, $extra)*
         ]
     };
@@ -646,16 +844,25 @@ macro_rules! commands {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))] // changed in debug builds only
+    let mut context = tauri::generate_context!();
+    // Debug builds on a test folder get their own single-instance key, so a
+    // test copy runs next to the installed WACH instead of handing over to it.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WACH_DATA_DIR").is_some() {
+        context.config_mut().identifier.push_str(".test");
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A WhatsApp link from the browser: ask which account opens it.
             // A sign-in start (--hidden) must not pop up a window that is already running.
-            if !args.iter().any(|a| a == platform::HIDDEN_FLAG) {
+            if !receive_link(app, &args) && !args.iter().any(|a| a == platform::HIDDEN_FLAG) {
                 show_window(app);
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(commands!(debug_bounds, debug_log, debug_simulate));
+    let builder = builder.invoke_handler(commands!(debug_bounds, debug_log, debug_simulate, debug_link));
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(commands!());
     builder
@@ -665,7 +872,8 @@ pub fn run() {
             // "delete app data" box removes.
             let mut root = app.path().app_local_data_dir()?;
             // Debug builds only: WACH_DATA_DIR keeps tests away from real logins.
-            if cfg!(debug_assertions)
+            let test_dir = cfg!(debug_assertions) && std::env::var_os("WACH_DATA_DIR").is_some();
+            if test_dir
                 && let Some(dir) = std::env::var_os("WACH_DATA_DIR")
             {
                 root = dir.into();
@@ -682,20 +890,37 @@ pub fn run() {
             {
                 let icon = root.join("wach.png");
                 let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
-                platform::register_app_id(Some(&icon));
+                // A test copy leaves the installed WACH's toast icon alone.
+                platform::register_app_id((!test_dir).then_some(icon.as_path()));
             }
 
             let bg = cfg.settings.theme.background;
             let saved = cfg.window.clone();
+            let open_links = cfg.settings.open_links;
             let account_ids: Vec<String> = cfg.accounts.iter().map(|a| a.id.clone()).collect();
+            // Started by the browser for a WhatsApp link: the UI asks which
+            // account opens it once it is up (take_link).
+            let start_link = std::env::args().find_map(|a| rules::parse_link(&a));
             app.manage(App {
                 store,
                 cfg: Mutex::new(cfg),
                 unread: Mutex::new(HashMap::new()),
                 reloads: Mutex::new(HashMap::new()),
                 placed: Mutex::new(Vec::new()),
+                link: Mutex::new(start_link),
                 quitting: AtomicBool::new(false),
             });
+
+            // WhatsApp links from the browser (wa.me…) open here. Release
+            // builds only: a test build must not take the links from the
+            // installed WACH (WACH_TEST_LINKS=1 allows it, to test by hand).
+            let may_register = cfg!(not(debug_assertions)) || std::env::var("WACH_TEST_LINKS").is_ok_and(|v| v == "1");
+            if may_register
+                && open_links
+                && let Err(e) = platform::register_links(platform::LINK_SCHEME, false)
+            {
+                eprintln!("[wach] whatsapp links: {e}");
+            }
             app.manage(update::Updates::default());
 
             let window = WindowBuilder::new(app, "main")
@@ -822,7 +1047,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building WACH")
         .run(|app, event| {
             if let RunEvent::ExitRequested { .. } = event {

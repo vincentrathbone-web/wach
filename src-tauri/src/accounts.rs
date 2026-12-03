@@ -19,6 +19,10 @@ pub const PARK: (f64, f64) = (-32_000.0, 0.0);
 /// accounts with `force_calling`).
 const FORCE_CALLING_JS: &str = include_str!("force_calling.js");
 
+/// Debug builds only: the last navigation each account started (self-test).
+#[cfg(debug_assertions)]
+pub static LAST_NAV: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+
 pub fn label(id: &str) -> String {
     format!("acc-{id}")
 }
@@ -43,6 +47,8 @@ pub fn create(app: &AppHandle, window: &Window, id: &str) -> tauri::Result<Webvi
     let perm_app = app.clone();
     let title_id = id.to_string();
     let perm_id = id.to_string();
+    let (nav_app, nav_id) = (app.clone(), id.to_string());
+    let (win_app, win_id) = (app.clone(), id.to_string());
 
     let builder = WebviewBuilder::new(label(id), WebviewUrl::External(url))
         .data_directory(dir)
@@ -53,20 +59,30 @@ pub fn create(app: &AppHandle, window: &Window, id: &str) -> tauri::Result<Webvi
         // Tauri's own drop handler swallows dropped files; let WhatsApp's
         // page get them so files can be dragged into a chat.
         .disable_drag_drop_handler()
-        .on_navigation(|url| match rules::navigation(url) {
-            Nav::Allow => true,
-            Nav::External(link) => {
-                platform::open_in_browser(&link);
-                false
+        .on_navigation(move |url| {
+            // Debug builds only run on test data; the self-test reads this.
+            #[cfg(debug_assertions)]
+            LAST_NAV.lock().unwrap().insert(nav_id.clone(), url.to_string());
+            match rules::navigation(url) {
+                Nav::Allow => true,
+                Nav::External(link) => {
+                    platform::open_in_browser(&link);
+                    false
+                }
+                Nav::Chat(link) => {
+                    crate::open_in_account(&nav_app, &nav_id, link);
+                    false
+                }
+                Nav::Block => false,
             }
-            Nav::Block => false,
         })
-        .on_new_window(|url, _features| {
-            // Never open a second window. Outside links go to the browser.
-            if !rules::is_whatsapp(&url)
-                && let Some(link) = rules::external_link(&url)
-            {
-                platform::open_in_browser(&link);
+        .on_new_window(move |url, _features| {
+            // Never open a second window. WhatsApp links (wa.me…) open in
+            // this account; other outside links go to the browser.
+            match rules::navigation(&url) {
+                Nav::External(link) => platform::open_in_browser(&link),
+                Nav::Chat(link) => crate::open_in_account(&win_app, &win_id, link),
+                Nav::Allow | Nav::Block => {}
             }
             NewWindowResponse::Deny
         })

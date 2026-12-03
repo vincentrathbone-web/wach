@@ -100,11 +100,17 @@ pub struct Settings {
     /// All notifications muted until this Unix time (s). 0 = not muted,
     /// `u64::MAX` = until turned back on. See `rules::is_muted`.
     pub muted_until: u64,
+    /// WhatsApp links from the browser (`whatsapp:`, what wa.me hands to a
+    /// desktop app) open in WACH. On by default; registered at start-up.
+    pub open_links: bool,
+    /// Country calling code for local numbers in "New chat" (digits, e.g.
+    /// "27"). Empty = take it from Windows' region until one is used.
+    pub country_code: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { close_to_tray: true, glow: 24, theme: Theme::default(), muted_until: 0 }
+        Self { close_to_tray: true, glow: 24, theme: Theme::default(), muted_until: 0, open_links: true, country_code: String::new() }
     }
 }
 
@@ -162,6 +168,7 @@ impl Config {
         l.ratio = l.ratio.clamp(0.2, 0.8);
         l.focused = l.focused.min(1);
         self.settings.glow = self.settings.glow.min(48);
+        self.settings.country_code = rules::country_code_digits(&self.settings.country_code).unwrap_or_default();
         // Colours always come from the theme list, never from the file.
         self.settings.theme = Theme::named(&self.settings.theme.name).unwrap_or_default();
     }
@@ -348,7 +355,13 @@ mod tests {
             ..Default::default()
         };
         c.settings.glow = 400;
+        c.settings.country_code = "+27".into();
         c.sanitize();
+        assert_eq!(c.settings.country_code, "27");
+        c.settings.country_code = "abc".into();
+        c.sanitize();
+        assert_eq!(c.settings.country_code, "");
+        assert!(c.settings.open_links);
         assert_eq!(c.accounts.len(), 2);
         assert_eq!(c.accounts[1].color, "sky");
         assert_eq!(c.accounts[1].zoom, 2.5);

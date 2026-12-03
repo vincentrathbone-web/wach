@@ -320,6 +320,10 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
 .toggle input { width: var(--size-icon); height: var(--size-icon); accent-color: var(--primary); }
 .row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
+.row.nowrap { flex-wrap: nowrap; }
+.row.nowrap input { flex: 1; min-width: 0; }
+.row.nowrap input.short { flex: none; width: var(--size-input-short); }
+.row:empty, .row:has(> [hidden]:only-child) { display: none; }
 .list { display: flex; flex-direction: column; gap: var(--space-1); }
 .list-item {
   display: flex;
@@ -333,7 +337,24 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
   text-align: left;
 }
 .list-item:hover { background: var(--hover-bg); }
-.list-item.current { border-color: var(--pane-border-focused); }
+.list-item.current, .list-item[aria-checked="true"] { border-color: var(--pane-border-focused); }
+.list-item[aria-checked="true"] { background: var(--hover-bg); }
+/* A message a WhatsApp link wants to type in, shown in the account chooser */
+.quote {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: var(--size-marker-w) solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bar-bg);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: calc(var(--size-button) * 3);
+  overflow: auto;
+  user-select: text;
+}
 .list-item .avatar { width: calc(var(--size-avatar) + var(--space-2)); height: calc(var(--size-avatar) + var(--space-2)); }
 .list-item .meta { margin-left: auto; font-size: var(--text-sm); color: var(--text-muted); }
 .note { font-size: var(--text-sm); color: var(--text-muted); line-height: 1.5; margin: 0; }

@@ -21,6 +21,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             let id = event.id().as_ref();
             match id {
                 "show" => crate::show_window(app),
+                "new-chat" => crate::new_chat(app),
                 "quit" => crate::quit(app),
                 "autostart" => {
                     let on = !crate::platform::autostart_enabled();
@@ -66,7 +67,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Accounts (with unread), mute, start with Windows, updates, show, quit.
+/// Accounts (with unread), new chat, mute, start with Windows, updates, show, quit.
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let state = app.state::<App>();
     let (accounts, muted_until) = {
@@ -92,6 +93,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     if !items.is_empty() {
         items.push(Box::new(PredefinedMenuItem::separator(app)?));
+        items.push(Box::new(MenuItem::with_id(app, "new-chat", "New chat with a number…", true, None::<&str>)?));
     }
     let mute_label = match (muted, muted_until) {
         (false, _) => "Mute notifications",

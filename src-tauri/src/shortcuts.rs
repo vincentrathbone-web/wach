@@ -10,6 +10,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Start a chat with any number (no need to save the contact).
+    NewChat,
 }
 
 /// Windows virtual-key codes → action. Alt combos are left to WhatsApp.
@@ -25,6 +27,8 @@ pub fn from_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0xBB | 0x6B, _) => Action::ZoomIn,                   // Ctrl+= / Ctrl+numpad +
         (0xBD | 0x6D, false) => Action::ZoomOut,              // Ctrl+- / Ctrl+numpad -
         (0x30 | 0x60, false) => Action::ZoomReset,            // Ctrl+0
+        // Ctrl+N: WhatsApp's own "new chat" is Ctrl+Alt+N, so this is free.
+        (0x4E, false) => Action::NewChat,
         _ => return None,
     })
 }
@@ -43,5 +47,8 @@ mod tests {
         assert_eq!(from_key(0x41, true, false, false), None); // Ctrl+A stays with WhatsApp
         assert_eq!(serde_json::to_string(&Action::Account(2)).unwrap(), r#"{"action":"account","n":2}"#);
         assert_eq!(serde_json::to_string(&Action::Swap).unwrap(), r#"{"action":"swap"}"#);
+        assert_eq!(from_key(0x4E, true, false, false), Some(Action::NewChat));
+        assert_eq!(from_key(0x4E, true, false, true), None); // Ctrl+Alt+N is WhatsApp's
+        assert_eq!(serde_json::to_string(&Action::NewChat).unwrap(), r#"{"action":"new-chat"}"#);
     }
 }

@@ -11,12 +11,14 @@ Each account runs [WhatsApp Web](https://web.whatsapp.com) in its own private We
 - Any number of accounts, each in its own WebView2 profile (separate cookies and storage).
 - Single or split view: two accounts side by side, swap panes, drag the divider.
 - Notifications that say which account they're from; clicking one opens that account.
+- WhatsApp links from your browser (wa.me, group invites) open in WACH; with several accounts it asks which one. Can be turned off in Settings.
+- New chat with any number, without saving the contact first (`Ctrl+N`): local numbers get your country code, and you can add a first message.
 - Unread counts on the account rail, the tray icon tooltip and the taskbar icon.
 - Tray menu: jump to an account, mute all notifications (1 hour or until turned back on), start with Windows, check for updates.
 - Start with Windows, quietly in the tray.
 - Signed in-app updates from this repo's GitHub Releases (WACH asks before installing).
 - Six themes: Night Signal, Glass (frosted, see-through on Windows 11), Daylight, Graphite, Ember and High Contrast. Pick one with the theme button above Settings.
-- Per-account zoom, crash recovery, keyboard shortcuts (`Ctrl+\` split, `Ctrl+Tab` other pane, `Ctrl+U` swap, `Ctrl+1…9` accounts).
+- Per-account zoom, crash recovery, keyboard shortcuts (`Ctrl+\` split, `Ctrl+Tab` other pane, `Ctrl+U` swap, `Ctrl+1…9` accounts, `Ctrl+N` new chat).
 - No telemetry.
 
 ## Install

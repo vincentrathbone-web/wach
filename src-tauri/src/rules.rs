@@ -11,20 +11,276 @@ pub enum Nav {
     Allow,
     /// Cancel, and open this URL in the default browser.
     External(String),
+    /// Cancel, and open this WhatsApp link (wa.me, group invite…) in the
+    /// same account instead of sending it out to the browser.
+    Chat(ChatLink),
     /// Cancel and do nothing.
     Block,
 }
 
 /// Account webviews may only show WhatsApp Web (and the blank page WebView2
-/// uses internally). Safe http(s) links go to the browser; everything else is dropped.
+/// uses internally). WhatsApp links stay in the account; other safe http(s)
+/// links go to the browser; everything else is dropped.
 pub fn navigation(url: &Url) -> Nav {
     if is_whatsapp(url) || url.as_str() == "about:blank" {
         return Nav::Allow;
+    }
+    if let Some(link) = parse_link(url.as_str()) {
+        return Nav::Chat(link);
     }
     match external_link(url) {
         Some(u) => Nav::External(u),
         None => Nav::Block,
     }
+}
+
+// ---------------------------------------------------------------- WhatsApp links and numbers
+
+/// What a WhatsApp link asks for. Built only from checked parts (digits, an
+/// invite code, cleaned text), never passed on as the original URL.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ChatLink {
+    /// Open a chat with this number (digits, country code first), with
+    /// `text` typed in, ready to send.
+    Chat { phone: String, text: String },
+    /// A message to share: WhatsApp asks which chat to send it to.
+    Share { text: String },
+    /// Join a group through its invite code.
+    Join { code: String },
+}
+
+/// Longest message a link may type in (characters).
+pub const MAX_LINK_TEXT: usize = 4000;
+
+impl ChatLink {
+    /// The WhatsApp Web page that does the same thing as the link.
+    pub fn web_url(&self) -> Url {
+        let mut url = Url::parse(WHATSAPP_ORIGIN).expect("static url");
+        match self {
+            ChatLink::Chat { phone, text } => {
+                url.set_path("/send/");
+                let mut q = url.query_pairs_mut();
+                q.append_pair("phone", phone);
+                if !text.is_empty() {
+                    q.append_pair("text", text);
+                }
+            }
+            ChatLink::Share { text } => {
+                url.set_path("/send/");
+                url.query_pairs_mut().append_pair("text", text);
+            }
+            ChatLink::Join { code } => {
+                url.set_path("/accept");
+                url.query_pairs_mut().append_pair("code", code);
+            }
+        }
+        url
+    }
+
+    /// Replace the message (chats and shares only; an empty one is kept for
+    /// a chat, ignored for a share).
+    pub fn set_text(&mut self, new: &str) {
+        let new = clean_text(new);
+        match self {
+            ChatLink::Chat { text, .. } => *text = new,
+            ChatLink::Share { text } if !new.is_empty() => *text = new,
+            _ => {}
+        }
+    }
+}
+
+/// Hosts whose links we understand when pasted without "https://".
+const LINK_HOSTS: [&str; 6] = ["wa.me/", "www.wa.me/", "api.whatsapp.com/", "web.whatsapp.com/", "chat.whatsapp.com/", "whatsapp.com/"];
+
+/// A WhatsApp link: `whatsapp://send/?phone=…&text=…` (what the browser hands
+/// to a desktop app), `whatsapp://chat/?code=…`, or a wa.me, api.whatsapp.com,
+/// web.whatsapp.com or chat.whatsapp.com link. `None` for anything else.
+pub fn parse_link(s: &str) -> Option<ChatLink> {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 20_000 {
+        return None;
+    }
+    let url = match Url::parse(s) {
+        Ok(u) => u,
+        Err(_) => {
+            let lower = s.to_ascii_lowercase();
+            if !LINK_HOSTS.iter().any(|h| lower.starts_with(h)) {
+                return None;
+            }
+            Url::parse(&format!("https://{s}")).ok()?
+        }
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let path = url.path().trim_end_matches('/');
+    let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let web = matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none();
+    match (url.scheme(), host) {
+        ("whatsapp", "send") => send_link(param("phone"), param("text")),
+        ("whatsapp", "chat") => join_link(param("code")),
+        (_, "wa.me") if web => {
+            // wa.me/<number>?text=… or wa.me/?text=…; wa.me/message/… and
+            // other short links need WhatsApp's servers to resolve.
+            let seg = percent_decode(path.trim_start_matches('/'));
+            if seg.contains('/') { None } else { send_link(Some(seg), param("text")) }
+        }
+        (_, "api.whatsapp.com" | "web.whatsapp.com" | "whatsapp.com") if web && path == "/send" => send_link(param("phone"), param("text")),
+        (_, "web.whatsapp.com") if web && path == "/accept" => join_link(param("code")),
+        (_, "chat.whatsapp.com") if web => {
+            let seg = path.trim_start_matches('/');
+            join_link(Some(seg.strip_prefix("invite/").unwrap_or(seg).to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// "%2B27%2082" → "+27 82" (a URL path keeps its escapes; queries are
+/// decoded by `query_pairs`). Broken escapes are kept as they are.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn send_link(phone: Option<String>, text: Option<String>) -> Option<ChatLink> {
+    let text = clean_text(&text.unwrap_or_default());
+    match phone.filter(|p| !p.trim().is_empty()) {
+        // Links carry full international numbers ("+" turns into a space
+        // when the query is decoded, so spaces are fine too).
+        Some(p) => {
+            let raw = number_chars(&p)?;
+            let digits = raw.strip_prefix('+').or_else(|| raw.strip_prefix("00")).unwrap_or(&raw);
+            valid_phone(digits).then(|| ChatLink::Chat { phone: digits.to_string(), text })
+        }
+        None if !text.is_empty() => Some(ChatLink::Share { text }),
+        None => None,
+    }
+}
+
+fn join_link(code: Option<String>) -> Option<ChatLink> {
+    let code = code?;
+    let ok = (8..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then_some(ChatLink::Join { code })
+}
+
+/// Message text from a link or the New chat box: no control characters
+/// except line breaks and tabs, at most `MAX_LINK_TEXT` characters.
+pub fn clean_text(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').take(MAX_LINK_TEXT).collect::<String>().trim().to_string()
+}
+
+/// Digits with country code, as WhatsApp wants them: 7–15 digits, no leading 0.
+pub fn valid_phone(digits: &str) -> bool {
+    (7..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0')
+}
+
+/// A typed or copied number down to `+` and digits. Spaces, dashes, dots,
+/// brackets, slashes and the invisible direction marks phones add when you
+/// copy a number are dropped; anything else means it is not a number.
+fn number_chars(s: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in s.trim().chars() {
+        match c {
+            '0'..='9' => out.push(c),
+            '+' if out.is_empty() => out.push(c),
+            ' ' | '-' | '.' | '(' | ')' | '/' | '\u{a0}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A country calling code as digits ("+27", "27", " 27 " → "27"); 1–3 digits.
+pub fn country_code_digits(s: &str) -> Option<String> {
+    let d = s.trim().trim_start_matches('+').trim();
+    let ok = (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()) && !d.starts_with('0');
+    ok.then(|| d.to_string())
+}
+
+/// What someone typed into "New chat": a phone number, with or without its
+/// country code, or a pasted WhatsApp link. `country_code` is used for local
+/// numbers (those starting with 0, or without any code).
+pub fn chat_from_input(input: &str, country_code: &str) -> Result<ChatLink, &'static str> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Type a phone number.");
+    }
+    if let Some(link) = parse_link(input) {
+        return Ok(link);
+    }
+    // A "tel:" link copied from a web page or an email signature.
+    let input = match input.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("tel:") => &input[4..],
+        _ => input,
+    };
+    let raw = number_chars(input).ok_or("Use only digits, spaces and a + in front.")?;
+    let cc = country_code_digits(country_code);
+    let digits = if let Some(rest) = raw.strip_prefix('+') {
+        rest.to_string()
+    } else if let Some(rest) = raw.strip_prefix("00") {
+        rest.to_string()
+    } else if let Some(rest) = raw.strip_prefix('0') {
+        let cc = cc.ok_or("Add the country code (like +27), or start the number with +.")?;
+        format!("{cc}{rest}")
+    } else {
+        match cc {
+            // "82 123 4567" with +27 → 27821234567; "27821234567" stays.
+            Some(cc) if !raw.starts_with(&cc) => format!("{cc}{raw}"),
+            _ => raw,
+        }
+    };
+    if !valid_phone(&digits) {
+        return Err(if digits.len() < 7 { "That number is too short." } else if digits.len() > 15 { "That number is too long." } else { "That doesn't look like a phone number." });
+    }
+    Ok(ChatLink::Chat { phone: digits, text: String::new() })
+}
+
+/// "+27 821234567" when the number starts with `country_code`, else "+<digits>".
+pub fn show_number(phone: &str, country_code: &str) -> String {
+    match country_code_digits(country_code) {
+        Some(cc) if phone.len() > cc.len() + 3 && phone.starts_with(&cc) => format!("+{cc} {}", &phone[cc.len()..]),
+        _ => format!("+{phone}"),
+    }
+}
+
+/// Country calling codes by ISO 3166 code, to fill in the country code for
+/// local numbers from Windows' region setting.
+const CALLING_CODES: &str = "AD376 AE971 AF93 AG1 AI1 AL355 AM374 AO244 AR54 AS1 AT43 AU61 AW297 AX358 AZ994 \
+BA387 BB1 BD880 BE32 BF226 BG359 BH973 BI257 BJ229 BL590 BM1 BN673 BO591 BQ599 BR55 BS1 BT975 BW267 BY375 BZ501 \
+CA1 CC61 CD243 CF236 CG242 CH41 CI225 CK682 CL56 CM237 CN86 CO57 CR506 CU53 CV238 CW599 CX61 CY357 CZ420 \
+DE49 DJ253 DK45 DM1 DO1 DZ213 EC593 EE372 EG20 EH212 ER291 ES34 ET251 FI358 FJ679 FK500 FM691 FO298 FR33 \
+GA241 GB44 GD1 GE995 GF594 GG44 GH233 GI350 GL299 GM220 GN224 GP590 GQ240 GR30 GT502 GU1 GW245 GY592 \
+HK852 HN504 HR385 HT509 HU36 ID62 IE353 IL972 IM44 IN91 IO246 IQ964 IR98 IS354 IT39 JE44 JM1 JO962 JP81 \
+KE254 KG996 KH855 KI686 KM269 KN1 KP850 KR82 KW965 KY1 KZ7 LA856 LB961 LC1 LI423 LK94 LR231 LS266 LT370 LU352 LV371 LY218 \
+MA212 MC377 MD373 ME382 MF590 MG261 MH692 MK389 ML223 MM95 MN976 MO853 MP1 MQ596 MR222 MS1 MT356 MU230 MV960 MW265 MX52 MY60 MZ258 \
+NA264 NC687 NE227 NF672 NG234 NI505 NL31 NO47 NP977 NR674 NU683 NZ64 OM968 \
+PA507 PE51 PF689 PG675 PH63 PK92 PL48 PM508 PR1 PS970 PT351 PW680 PY595 QA974 RE262 RO40 RS381 RU7 RW250 \
+SA966 SB677 SC248 SD249 SE46 SG65 SH290 SI386 SJ47 SK421 SL232 SM378 SN221 SO252 SR597 SS211 ST239 SV503 SX1 SY963 SZ268 \
+TC1 TD235 TG228 TH66 TJ992 TK690 TL670 TM993 TN216 TO676 TR90 TT1 TV688 TW886 TZ255 UA380 UG256 US1 UY598 UZ998 \
+VA39 VC1 VE58 VG1 VI1 VN84 VU678 WF681 WS685 XK383 YE967 YT262 ZA27 ZM260 ZW263";
+
+/// "ZA" → "27". `None` for an unknown or malformed code.
+pub fn calling_code(iso2: &str) -> Option<&'static str> {
+    let iso = iso2.trim().to_ascii_uppercase();
+    if iso.len() != 2 {
+        return None;
+    }
+    CALLING_CODES.split_ascii_whitespace().find(|e| e.starts_with(&iso)).map(|e| &e[2..])
 }
 
 pub fn is_whatsapp(url: &Url) -> bool {
@@ -309,6 +565,130 @@ mod tests {
         assert_eq!(navigation(&u("javascript:alert(1)")), Nav::Block);
         assert_eq!(navigation(&u("ms-settings:privacy")), Nav::Block);
         assert_eq!(navigation(&u("data:text/html,hi")), Nav::Block);
+    }
+
+    fn chat(phone: &str, text: &str) -> Option<ChatLink> {
+        Some(ChatLink::Chat { phone: phone.into(), text: text.into() })
+    }
+
+    #[test]
+    fn whatsapp_links() {
+        // What api.whatsapp.com hands to a desktop app (seen 2026-12-03).
+        assert_eq!(parse_link("whatsapp://send/?phone=15555550123&text=hello+there&type=phone_number&app_absent=0"), chat("15555550123", "hello there"));
+        assert_eq!(parse_link("whatsapp://send?phone=27821234567"), chat("27821234567", ""));
+        assert_eq!(parse_link("WhatsApp://SEND/?phone=%2B27%2082%20123%204567"), chat("27821234567", ""));
+        assert_eq!(parse_link("whatsapp://send/?text=Look%20at%20this"), Some(ChatLink::Share { text: "Look at this".into() }));
+        assert_eq!(parse_link("whatsapp://send/?phone=&text="), None);
+        assert_eq!(parse_link("whatsapp://chat/?code=AbCdEfGhIjKlMnOpQrStUv&source=wa_chat_v2"), Some(ChatLink::Join { code: "AbCdEfGhIjKlMnOpQrStUv".into() }));
+        assert_eq!(parse_link("whatsapp://chat/?code=../../x"), None);
+        assert_eq!(parse_link("whatsapp://call?phone=123"), None);
+        // Web links.
+        assert_eq!(parse_link("https://wa.me/15555550123?text=I%27m%20interested"), chat("15555550123", "I'm interested"));
+        assert_eq!(parse_link("https://wa.me/+27 82 123 4567"), chat("27821234567", ""));
+        assert_eq!(parse_link("http://www.wa.me/0027821234567/"), chat("27821234567", ""));
+        assert_eq!(parse_link("wa.me/27821234567"), chat("27821234567", ""));
+        assert_eq!(parse_link("https://wa.me/?text=hi"), Some(ChatLink::Share { text: "hi".into() }));
+        assert_eq!(parse_link("https://wa.me/message/ABCDEF123"), None);
+        assert_eq!(parse_link("https://api.whatsapp.com/send?phone=15555550123&text=a%0Ab"), chat("15555550123", "a\nb"));
+        assert_eq!(parse_link("https://web.whatsapp.com/send/?phone=15555550123"), chat("15555550123", ""));
+        assert_eq!(parse_link("https://web.whatsapp.com/accept?code=AbCdEfGhIjKl"), Some(ChatLink::Join { code: "AbCdEfGhIjKl".into() }));
+        assert_eq!(parse_link("https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv"), Some(ChatLink::Join { code: "AbCdEfGhIjKlMnOpQrStUv".into() }));
+        assert_eq!(parse_link("https://chat.whatsapp.com/invite/AbCdEfGhIjKl"), Some(ChatLink::Join { code: "AbCdEfGhIjKl".into() }));
+        // Not ours, or not safe.
+        assert_eq!(parse_link("https://wa.me.evil.com/15555550123"), None);
+        assert_eq!(parse_link("https://user:pw@wa.me/15555550123"), None);
+        assert_eq!(parse_link("https://evil.com/send?phone=15555550123"), None);
+        assert_eq!(parse_link("https://wa.me/12345"), None);
+        assert_eq!(parse_link("https://wa.me/0821234567"), None);
+        assert_eq!(parse_link("https://wa.me/1555555012x"), None);
+        assert_eq!(parse_link("C:\\Users\\me\\AppData\\Local\\WACH\\wach.exe"), None);
+        assert_eq!(parse_link("--hidden"), None);
+        assert_eq!(parse_link(""), None);
+    }
+
+    #[test]
+    fn link_text_is_cleaned_and_capped() {
+        assert_eq!(parse_link("whatsapp://send?phone=15555550123&text=%00hi%07%0A"), chat("15555550123", "hi"));
+        let long = "x".repeat(MAX_LINK_TEXT + 50);
+        let Some(ChatLink::Chat { text, .. }) = parse_link(&format!("https://wa.me/15555550123?text={long}")) else { panic!() };
+        assert_eq!(text.chars().count(), MAX_LINK_TEXT);
+        let mut l = chat("15555550123", "a").unwrap();
+        l.set_text("  new\u{0}  ");
+        assert_eq!(l, chat("15555550123", "new").unwrap());
+        let mut s = ChatLink::Share { text: "keep".into() };
+        s.set_text("");
+        assert_eq!(s, ChatLink::Share { text: "keep".into() });
+    }
+
+    #[test]
+    fn links_become_whatsapp_web_pages() {
+        assert_eq!(chat("15555550123", "hello there & more").unwrap().web_url().as_str(), "https://web.whatsapp.com/send/?phone=15555550123&text=hello+there+%26+more");
+        assert_eq!(chat("15555550123", "").unwrap().web_url().as_str(), "https://web.whatsapp.com/send/?phone=15555550123");
+        assert_eq!(ChatLink::Share { text: "hi".into() }.web_url().as_str(), "https://web.whatsapp.com/send/?text=hi");
+        assert_eq!(ChatLink::Join { code: "AbCdEfGhIjKl".into() }.web_url().as_str(), "https://web.whatsapp.com/accept?code=AbCdEfGhIjKl");
+        // The page we open is allowed by the account's navigation lock, and
+        // parses back to the same link (the chooser hands it back this way).
+        for l in [chat("15555550123", "a b").unwrap(), ChatLink::Share { text: "x".into() }, ChatLink::Join { code: "AbCdEfGhIjKl".into() }] {
+            assert_eq!(navigation(&l.web_url()), Nav::Allow);
+            assert_eq!(parse_link(l.web_url().as_str()), Some(l));
+        }
+        // A wa.me link clicked inside WhatsApp stays in the account.
+        assert_eq!(navigation(&u("https://wa.me/15555550123")), Nav::Chat(chat("15555550123", "").unwrap()));
+    }
+
+    #[test]
+    fn typed_numbers() {
+        let ok = |input: &str, cc: &str| match chat_from_input(input, cc) {
+            Ok(ChatLink::Chat { phone, .. }) => phone,
+            other => panic!("{input}: {other:?}"),
+        };
+        assert_eq!(ok("082 123 4567", "+27"), "27821234567");
+        assert_eq!(ok("(082) 123-4567", "27"), "27821234567");
+        assert_eq!(ok("82 123 4567", "27"), "27821234567");
+        assert_eq!(ok("27821234567", "27"), "27821234567");
+        assert_eq!(ok("+44 20 7946 0958", "27"), "442079460958");
+        assert_eq!(ok("0044 20 7946 0958", "27"), "442079460958");
+        assert_eq!(ok("\u{202a}+27 82 123 4567\u{202c}", ""), "27821234567");
+        assert_eq!(ok("2125551234", "+1"), "12125551234");
+        assert_eq!(ok("15555550123", ""), "15555550123");
+        assert_eq!(ok("tel:+27-82-123-4567", ""), "27821234567");
+        assert_eq!(percent_decode("%2B27%2082%zz%2"), "+27 82%zz%2");
+        assert_eq!(chat_from_input("https://wa.me/15555550123?text=Hi", "27"), Ok(chat("15555550123", "Hi").unwrap()));
+        assert!(chat_from_input("", "27").is_err());
+        assert!(chat_from_input("082 123 4567", "").is_err());
+        assert!(chat_from_input("082 123 4567", "+0").is_err());
+        assert!(chat_from_input("call me", "27").is_err());
+        assert!(chat_from_input("+27 82 123 4567 ext 5", "27").is_err());
+        assert!(chat_from_input("27+821234567", "27").is_err());
+        assert!(chat_from_input("+123", "27").is_err());
+        assert!(chat_from_input("+1234567890123456", "27").is_err());
+        assert_eq!(show_number("27821234567", "+27"), "+27 821234567");
+        assert_eq!(show_number("15555550123", "27"), "+15555550123");
+    }
+
+    #[test]
+    fn country_codes() {
+        assert_eq!(calling_code("ZA"), Some("27"));
+        assert_eq!(calling_code("za"), Some("27"));
+        assert_eq!(calling_code("US"), Some("1"));
+        assert_eq!(calling_code("GB"), Some("44"));
+        assert_eq!(calling_code("IN"), Some("91"));
+        assert_eq!(calling_code("XX"), None);
+        assert_eq!(calling_code("Z"), None);
+        assert_eq!(calling_code("ZAF"), None);
+        let all: Vec<&str> = CALLING_CODES.split_ascii_whitespace().collect();
+        assert!(all.len() > 240);
+        let mut isos: Vec<&str> = all.iter().map(|e| &e[..2]).collect();
+        isos.sort();
+        isos.dedup();
+        assert_eq!(isos.len(), all.len(), "a country is listed twice");
+        for e in all {
+            assert!(e[..2].bytes().all(|b| b.is_ascii_uppercase()), "{e}");
+            assert!(country_code_digits(&e[2..]).is_some(), "{e}");
+        }
+        assert_eq!(country_code_digits(" +27 "), Some("27".into()));
+        assert_eq!(country_code_digits("+1234"), None);
+        assert_eq!(country_code_digits(""), None);
     }
 
     #[test]
