@@ -119,6 +119,8 @@ git -C $root add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.
 git -C $root commit -m "Release $Version"
 git -C $root tag "v$Version"
 git -C $root push origin main "v$Version"
+# Without the pushed tag, gh would tag GitHub's old main instead.
+if ($LASTEXITCODE -ne 0) { throw "Push failed, nothing published. Run: git push origin main v$Version, then this script's gh release create line." }
 gh release create "v$Version" --repo $Repo --title "WACH $Version" --notes $(if ($Notes) { $Notes } else { "WACH $Version" }) `
   (Join-Path $out $name) (Join-Path $out "$name.sig") (Join-Path $out 'latest.json')
 "Published: https://github.com/$Repo/releases/tag/v$Version"
