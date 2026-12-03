@@ -2,9 +2,11 @@
 
 Notes for whoever picks this up next (a person or a new Claude session). Short on purpose: the plan and progress table are in [PLAN.md](PLAN.md), the look in [DESIGN.md](DESIGN.md).
 
-Last updated: 2026-12-03 17:40 (0.4.1 work built and tested, not released: link pop-up shows the number, What's new before updates. **Open bug:** on the user's 0.4.0, picking an account for a link reloads it but the chat doesn't open; cause not found yet, see below)
+Last updated: 2026-12-03 18:20 (v0.4.1 released: link pop-up shows the number, What's new before updates. **Open bug:** on the user's 0.4.0, picking an account for a link reloads it but the chat doesn't open; cause not found yet, see below)
 
-## Link pop-up with the number, What's new before updates (built 2026-12-03, not released)
+## Link pop-up with the number, What's new before updates (released in v0.4.1, 2026-12-03)
+
+- v0.4.1 published; its release notes were the first taken from `Changelog.md` (six New/Improved/Fixed lines in latest.json). Next: the user updates (0.4.0 still installs on one click, no What's new yet), clicks a wa.me link of a saved contact, and reports the number shown and whether the chat opens. If it still doesn't open: link a test account in the test copy and watch WhatsApp Web's start-up (take-over lead above).
 
 - **User report on 0.4.0 (2026-12-03):** the browser hand-over works and the account choice shows, but after picking an account WhatsApp reloads and **no chat opens**. Not yet known whether New chat (same `/send` page) opens chats on the real accounts.
 - **What was checked:** WhatsApp's own "Continue to WhatsApp Web" button on api.whatsapp.com uses exactly the page WACH loads (`https://web.whatsapp.com/send/?phone=…&text=…`). WhatsApp Web's code (read live from the test copy, see the next point): the App's `componentDidMount` parses `window.location.href` with `WAWebApiParse.parseAPICmd` (`…/send/?\?(.+)`, slash optional; `phone` → digits + `@c.us`), waits for `waitForABPropConfigsReady`, then `$16(cmd)`: runs it when the main screen is ready (`X({cmdAndData, isExternal:true})`), else keeps it in `state.apiCmd` for later; then `history.replaceState(…, "/")`. So the chat request survives a cold load. **Lead (not proven):** `mdReloadPageOnTakeOver` does `window.location.reload()`; if WhatsApp's take-over step fires after that `replaceState`, the reload is at `/` and the chat is lost, which matches "reloads, no chat". Logged-out test accounts never pass the AB-props wait, so the last step can't be seen on test data: it needs a logged-in account.
@@ -104,7 +106,7 @@ Saves ~150 MB with 3 accounts and fewer Task Manager rows. Trade-offs: a crash o
 | 6 · Updates, tray, autostart (0.2.0) | Done — public repo, v0.2.0 → v0.2.2; self-update from 0.2.0 to 0.2.2 worked on the user's PC |
 | 7 · Themes (0.3.0) | Released v0.3.0; installed 0.2.2 offers it |
 | 8 · Links from the browser, New chat (0.4.0) | Released v0.4.0; hand-over and account choice work on the user's PC, **the chat doesn't open** after the reload (cause open) |
-| 8b · Link pop-up with the number, What's new (0.4.1) | Built and tested, not released |
+| 8b · Link pop-up with the number, What's new (0.4.1) | Released v0.4.1. Next: the user checks the number shown and whether the chat opens |
 
 ## How to build, run and test
 
