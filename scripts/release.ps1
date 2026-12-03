@@ -48,7 +48,11 @@ if ($Publish) {
   gh auth status 2>$null | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "gh is not signed in." }
 }
-if (Get-Process wach -ErrorAction SilentlyContinue) { throw "Quit WACH first (the build replaces wach.exe)." }
+# The build replaces target\...\wach.exe; the installed WACH may stay open.
+$built = Join-Path $src 'target'
+if (Get-Process wach -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($built, [StringComparison]::OrdinalIgnoreCase) }) {
+  throw "Quit the WACH that runs from $built first (the build replaces it)."
+}
 
 # 0. Release notes: the Changelog bullets added since the last release.
 if (-not $Notes) {

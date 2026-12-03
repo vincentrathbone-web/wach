@@ -84,7 +84,7 @@
   --size-marker-h: 16px;
   --size-swatch: 32px;
   --size-input: 36px;
-  --size-input-short: 76px; /* country code in New chat */
+  --size-input-short: 76px; /* country code in Settings */
   --size-button: 36px;
   --size-sheet: 420px;
   --size-divider: 8px;
@@ -100,6 +100,7 @@
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-brand: "Segoe UI Variable Display", "Segoe UI", sans-serif;
   --font-mono: "Cascadia Mono", Consolas, monospace;
+  --font-flag: "Twemoji Country Flags", "Segoe UI Emoji", sans-serif; /* ui/fonts: Windows draws no flag emoji */
   --text-xs: 11px;
   --text-sm: 12px;
   --text-md: 13px;

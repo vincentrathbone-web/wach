@@ -12,7 +12,7 @@ Each account runs [WhatsApp Web](https://web.whatsapp.com) in its own private We
 - Single or split view: two accounts side by side, swap panes, drag the divider.
 - Notifications that say which account they're from; clicking one opens that account.
 - WhatsApp links from your browser (wa.me, group invites) open in WACH; with several accounts it shows the number from the link and asks which account to use. Can be turned off in Settings.
-- New chat with any number, without saving the contact first (`Ctrl+N`): local numbers get your country code, and you can add a first message.
+- New chat with any number, without saving the contact first: the button in each pane's bar (or `Ctrl+N`) starts it in that account. One number box: pasted numbers are cleaned, the country's flag shows, and a number with too many or too few digits for its country is caught. Numbers starting with 0 get your country code.
 - Unread counts on the account rail, the tray icon tooltip and the taskbar icon.
 - Tray menu: jump to an account, mute all notifications (1 hour or until turned back on), start with Windows, check for updates.
 - Start with Windows, quietly in the tray.
@@ -43,4 +43,4 @@ More detail: [PLAN.md](PLAN.md) (how it works and why), [DESIGN.md](DESIGN.md) (
 
 ## Licence
 
-[MIT](LICENSE). `src-tauri/patches/tauri-runtime-wry` is a lightly patched copy of Tauri's `tauri-runtime-wry` (MIT/Apache-2.0, see its own licence files).
+[MIT](LICENSE). `src-tauri/patches/tauri-runtime-wry` is a lightly patched copy of Tauri's `tauri-runtime-wry` (MIT/Apache-2.0, see its own licence files). Number lengths by country (`src-tauri/src/plans.rs`, built by `scripts/number-plans.py`) come from Google's [libphonenumber](https://github.com/google/libphonenumber) metadata (Apache-2.0). Country flags: the Twemoji Country Flags font from [country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill) (MIT), with flag art from [Twemoji](https://github.com/twitter/twemoji) ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)); see `ui/fonts/`.

@@ -2,6 +2,16 @@
 
 What changed in WACH, newest first.
 
+## 2026-12-04 00:06
+
+- New: New chat button in each chat window's top bar.
+- New: Country flag shows in front of the number.
+- New: Warns when a number has too many or few digits.
+- New: Set your own country code in Settings.
+- Improved: New chat now only asks for the number.
+- Improved: Pasted numbers are cleaned up automatically.
+- Fixed: Link numbers no longer show the country code twice.
+
 ## 2026-12-03 17:31
 
 - New: Link pop-up shows the number before the chat opens.

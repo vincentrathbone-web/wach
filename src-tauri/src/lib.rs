@@ -7,6 +7,7 @@ mod downloads;
 mod hooks;
 #[cfg(windows)]
 mod platform;
+pub mod plans;
 pub mod rules;
 mod shortcuts;
 #[cfg(windows)]
@@ -121,16 +122,39 @@ struct LinkDto {
     #[serde(flatten)]
     link: rules::ChatLink,
     display: String,
-    warning: Option<&'static str>,
+    /// The number's country (for its flag).
+    country: Option<rules::Country>,
+    /// Worth a second look, but it can open.
+    warning: Option<String>,
+    /// Can't be right (too few or too many digits): a link that has it
+    /// still opens the New chat box, so the number can be fixed.
+    error: Option<String>,
     target: String,
 }
 
 fn link_dto(link: rules::ChatLink) -> LinkDto {
-    let (display, warning) = match &link {
-        rules::ChatLink::Chat { phone, .. } => (rules::show_number(phone), rules::number_warning(phone)),
-        _ => (String::new(), None),
+    let j = match &link {
+        rules::ChatLink::Chat { phone, .. } => rules::judge_phone(phone),
+        _ => rules::Judgement::default(),
     };
-    LinkDto { target: link.web_url().to_string(), display, warning, link }
+    let display = match &link {
+        rules::ChatLink::Chat { phone, .. } => rules::show_number(phone),
+        _ => String::new(),
+    };
+    LinkDto { target: link.web_url().to_string(), display, country: j.country, warning: j.warning, error: j.error, link }
+}
+
+/// What the New chat box shows under the number while it is typed.
+#[derive(Serialize)]
+struct CheckDto {
+    /// For the flag, as soon as the calling code is there.
+    country: Option<rules::Country>,
+    /// What "Open chat" opens, when it can.
+    link: Option<LinkDto>,
+    /// Why it can't, as a sentence for the person.
+    error: Option<String>,
+    /// Shorter than the country's numbers: maybe still being typed.
+    short: bool,
 }
 
 /// A link from the browser, for the UI: the checked link (if its number is
@@ -625,12 +649,25 @@ fn take_link(webview: Webview, state: State<App>) -> Result<Option<IncomingDto>,
     Ok(incoming.map(|i| IncomingDto { link: i.link.map(link_dto), number: i.number, text: i.text }))
 }
 
-/// New chat: what the typed number (or pasted link) will open, for the
-/// line under the field. Errors are plain sentences for the person.
+/// New chat: the number's country and what it will open (or why it can't),
+/// for the flag and the line under the box. Local numbers (starting with 0)
+/// get the country code from Settings, else from Windows' region.
 #[tauri::command]
-fn check_chat(webview: Webview, input: String, country_code: String) -> Result<LinkDto, String> {
+fn check_chat(webview: Webview, app: AppHandle, input: String) -> Result<CheckDto, String> {
     ui_only(&webview)?;
-    rules::chat_from_input(&input, &country_code).map(link_dto).map_err(String::from)
+    let c = rules::check_input(&input, &country_code(&app));
+    let (link, error) = match c.result {
+        Ok(link) => (Some(link_dto(link)), None),
+        Err(e) => (None, Some(e)),
+    };
+    Ok(CheckDto { country: c.country, link, error, short: c.short })
+}
+
+/// A pasted number down to its digits, for the number box.
+#[tauri::command]
+fn clean_number(webview: Webview, input: String) -> Result<String, String> {
+    ui_only(&webview)?;
+    Ok(rules::clean_number(&input))
 }
 
 /// Open a chat (or invite, or share) in one account: `target` is a typed
@@ -640,43 +677,18 @@ fn check_chat(webview: Webview, input: String, country_code: String) -> Result<L
 fn open_link(
     webview: Webview,
     app: AppHandle,
-    state: State<App>,
     id: String,
     target: String,
     text: Option<String>,
-    country_code: Option<String>,
 ) -> Result<(), String> {
     ui_only(&webview)?;
-    let typed_cc = country_code.as_deref().and_then(rules::country_code_digits);
-    let cc = typed_cc.clone().unwrap_or_else(|| country_code_fallback(&app, country_code.as_deref()));
-    let mut link = rules::chat_from_input(&target, &cc).map_err(String::from)?;
+    let mut link = rules::chat_from_input(&target, &country_code(&app))?;
     if let Some(t) = text {
         link.set_text(&t);
     }
     let wv = accounts::get(&app, &id).ok_or("That account isn't running. Reload it and try again.")?;
     wv.navigate(link.web_url()).map_err(|e| e.to_string())?;
-    // Remember the country code typed in New chat for next time.
-    if let Some(cc) = typed_cc {
-        let changed = {
-            let mut cfg = state.cfg.lock().unwrap();
-            let c = cfg.settings.country_code != cc;
-            cfg.settings.country_code = cc;
-            c
-        };
-        if changed {
-            state.save();
-        }
-    }
     Ok(())
-}
-
-/// No usable country code typed: an empty box means "none" (numbers must
-/// then carry their own); no box at all (the link chooser) means the saved one.
-fn country_code_fallback(app: &AppHandle, typed: Option<&str>) -> String {
-    match typed {
-        Some(_) => String::new(),
-        None => country_code(app),
-    }
 }
 
 /// Windows Settings → Default apps → WACH.
@@ -725,10 +737,17 @@ fn set_settings(
     mute: Option<String>,
     theme: Option<String>,
     open_links: Option<bool>,
+    country_code: Option<String>,
 ) -> Result<SettingsDto, String> {
     ui_only(&webview)?;
     let new_theme = match theme.as_deref() {
         Some(name) => Some(config::Theme::named(name).ok_or("Unknown theme.")?),
+        None => None,
+    };
+    // Empty: back to the country code of Windows' region.
+    let new_cc = match country_code.as_deref().map(str::trim) {
+        Some("") => Some(String::new()),
+        Some(cc) => Some(rules::country_code_digits(cc).ok_or("A country code is 1 to 3 digits, like 27.")?),
         None => None,
     };
     {
@@ -741,6 +760,9 @@ fn set_settings(
         }
         if let Some(t) = &new_theme {
             cfg.settings.theme = t.clone();
+        }
+        if let Some(cc) = new_cc {
+            cfg.settings.country_code = cc;
         }
     }
     state.save();
@@ -841,7 +863,7 @@ macro_rules! commands {
         tauri::generate_handler![
             get_state, add_account, update_account, remove_account, move_account, set_layout,
             place_panes, focus_account, reload_account, set_settings, window_cmd, window_resize,
-            check_update, install_update, take_link, check_chat, open_link, open_default_apps
+            check_update, install_update, take_link, check_chat, clean_number, open_link, open_default_apps
             $(, $extra)*
         ]
     };

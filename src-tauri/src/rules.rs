@@ -2,6 +2,8 @@
 
 use tauri::Url;
 
+use crate::plans::{PLANS, Plan};
+
 pub const WHATSAPP_ORIGIN: &str = "https://web.whatsapp.com";
 
 /// What to do with a navigation inside an account webview.
@@ -260,42 +262,172 @@ pub fn country_code_digits(s: &str) -> Option<String> {
     ok.then(|| d.to_string())
 }
 
-/// What someone typed into "New chat": a phone number, with or without its
-/// country code, or a pasted WhatsApp link. `country_code` is used for local
-/// numbers (those starting with 0, or without any code).
-pub fn chat_from_input(input: &str, country_code: &str) -> Result<ChatLink, &'static str> {
+/// What "New chat" makes of a typed or pasted number (or link): the country
+/// for the flag (as soon as its calling code is there), what "Open chat" will
+/// open or why it can't, and a doubt worth showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub country: Option<Country>,
+    pub result: Result<ChatLink, String>,
+    pub warning: Option<String>,
+    /// Shorter than the country's numbers: maybe still being typed.
+    pub short: bool,
+}
+
+/// A country by its numbers: ISO code ("ZA") and calling code ("27").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Country {
+    pub iso: &'static str,
+    pub code: &'static str,
+}
+
+/// What a full number (digits, calling code first) says about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Judgement {
+    pub country: Option<Country>,
+    /// It can't be right (too few or too many digits for its country).
+    pub error: Option<String>,
+    /// It may be right, but is worth a second look.
+    pub warning: Option<String>,
+    pub short: bool,
+}
+
+/// One number, one box: a full number with its country code ("27821234567"),
+/// or a local one starting with 0 ("0821234567", which gets `country_code`).
+/// A pasted WhatsApp link works too. Spaces, dashes and a leading + are fine.
+pub fn check_input(input: &str, country_code: &str) -> Checked {
+    let link = match parse_link(input.trim()) {
+        Some(link) => link,
+        None => match typed_digits(input, country_code) {
+            Ok(phone) => ChatLink::Chat { phone, text: String::new() },
+            Err(e) => return Checked { country: None, result: Err(e.into()), warning: None, short: false },
+        },
+    };
+    let ChatLink::Chat { phone, .. } = &link else {
+        return Checked { country: None, result: Ok(link), warning: None, short: false };
+    };
+    let j = judge_phone(phone);
+    let result = match j.error {
+        Some(e) => Err(e),
+        None => Ok(link),
+    };
+    Checked { country: j.country, result, warning: j.warning, short: j.short }
+}
+
+/// What "Open chat" opens for a typed number or pasted link (see `check_input`).
+pub fn chat_from_input(input: &str, country_code: &str) -> Result<ChatLink, String> {
+    check_input(input, country_code).result
+}
+
+/// A typed number as full digits: "+…" and "00…" carry their country code,
+/// "0…" gets `country_code`, anything else is taken as starting with one.
+fn typed_digits(input: &str, country_code: &str) -> Result<String, &'static str> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Type a phone number.");
-    }
-    if let Some(link) = parse_link(input) {
-        return Ok(link);
     }
     // A "tel:" link copied from a web page or an email signature.
     let input = match input.get(..4) {
         Some(p) if p.eq_ignore_ascii_case("tel:") => &input[4..],
         _ => input,
     };
-    let raw = number_chars(input).ok_or("Use only digits, spaces and a + in front.")?;
-    let cc = country_code_digits(country_code);
-    let digits = if let Some(rest) = raw.strip_prefix('+') {
+    // "+27 (0)82 123 4567": the (0) is only for dialling inside the country.
+    let raw = number_chars(&input.replace("(0)", "")).ok_or("Use only digits.")?;
+    Ok(if let Some(rest) = raw.strip_prefix('+') {
         rest.to_string()
     } else if let Some(rest) = raw.strip_prefix("00") {
         rest.to_string()
     } else if let Some(rest) = raw.strip_prefix('0') {
-        let cc = cc.ok_or("Add the country code (like +27), or start the number with +.")?;
+        let cc = country_code_digits(country_code)
+            .ok_or("A number that starts with 0 needs your country code: set it in Settings, or type the number with its country code.")?;
         format!("{cc}{rest}")
     } else {
-        match cc {
-            // "82 123 4567" with +27 → 27821234567; "27821234567" stays.
-            Some(cc) if !raw.starts_with(&cc) => format!("{cc}{raw}"),
-            _ => raw,
+        raw
+    })
+}
+
+/// Checks a full number against its country's number lengths.
+pub fn judge_phone(phone: &str) -> Judgement {
+    let mut j = Judgement::default();
+    match plan_of(phone) {
+        Some((p, rest)) if !p.lengths.is_empty() => {
+            j.country = Some(Country { iso: p.iso, code: p.code });
+            let n = rest.len();
+            let usual = if p.usual.is_empty() { p.lengths } else { p.usual };
+            let fits = |l: &[u8]| u8::try_from(n).is_ok_and(|n| l.contains(&n));
+            j.short = n < usize::from(usual.iter().copied().min().unwrap_or(0));
+            let (code, want) = (p.code, or_list(usual));
+            if !fits(p.lengths) {
+                let how = if n < usize::from(p.lengths[0]) {
+                    "Too short"
+                } else if n > usize::from(p.lengths[p.lengths.len() - 1]) {
+                    "Too long"
+                } else {
+                    "Wrong length"
+                };
+                j.error = Some(format!("{how}: numbers with +{code} have {want} digits after the country code (or after the first 0). This one has {n}."));
+            } else if !fits(usual) {
+                j.warning = Some(format!("Check the number: numbers with +{code} usually have {want} digits after the country code (or after the first 0). This one has {n}."));
+            }
         }
-    };
-    if !valid_phone(&digits) {
-        return Err(if digits.len() < 7 { "That number is too short." } else if digits.len() > 15 { "That number is too long." } else { "That doesn't look like a phone number." });
+        Some((p, _)) => j.country = Some(Country { iso: p.iso, code: p.code }),
+        None => {
+            j.short = phone.len() < 7;
+            j.warning = Some("Check the number: it doesn't start with a country code WACH knows.".into());
+        }
     }
-    Ok(ChatLink::Chat { phone: digits, text: String::new() })
+    if j.error.is_none() && !valid_phone(phone) {
+        j.short |= phone.len() < 7;
+        j.error = Some(
+            if phone.len() < 7 {
+                "That number is too short."
+            } else if phone.len() > 15 {
+                "That number is too long."
+            } else {
+                "That doesn't look like a phone number."
+            }
+            .into(),
+        );
+    }
+    j
+}
+
+/// [9] → "9", [10, 11] → "10 or 11", [8, 10, 11] → "8, 10 or 11".
+fn or_list(v: &[u8]) -> String {
+    let s: Vec<String> = v.iter().map(u8::to_string).collect();
+    match s.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => s.join(""),
+    }
+}
+
+/// A pasted number down to its digits, for the number box: a WhatsApp link
+/// gives its number; "(0)" and everything that isn't a digit (spaces, +,
+/// dashes, brackets) is dropped. At most 20 digits.
+pub fn clean_number(s: &str) -> String {
+    if let Some(ChatLink::Chat { phone, .. }) = parse_link(s.trim()) {
+        return phone;
+    }
+    s.replace("(0)", "").chars().filter(char::is_ascii_digit).take(20).collect()
+}
+
+/// The country a full number belongs to, and the rest after its calling
+/// code (maybe empty: the flag shows as soon as the code is typed). Calling
+/// codes never start with another one, so at most one can match; where
+/// countries share one, the number's start picks.
+pub fn plan_of(phone: &str) -> Option<(&'static Plan, &str)> {
+    let n = (1..=3).find(|&n| phone.get(..n).is_some_and(|c| PLANS.iter().any(|p| p.code == c)))?;
+    let (code, rest) = phone.split_at(n);
+    let mut main = None;
+    for p in PLANS.iter().filter(|p| p.code == code) {
+        if p.starts.iter().any(|s| rest.starts_with(s)) {
+            return Some((p, rest));
+        }
+        if p.main {
+            main = Some(p);
+        }
+    }
+    main.map(|p| (p, rest))
 }
 
 /// "+27 821234567": the country code split off when it is one WACH knows,
@@ -308,12 +440,9 @@ pub fn show_number(phone: &str) -> String {
 }
 
 /// The known country calling code a full number starts with, and the rest
-/// (at least 4 digits). Calling codes never start with another one, so at
-/// most one can match.
+/// (at least 4 digits).
 pub fn split_calling_code(phone: &str) -> Option<(&str, &str)> {
-    (1..=3).filter(|&n| phone.len() >= n + 4).map(|n| phone.split_at(n)).find(|(cc, _)| {
-        CALLING_CODES.split_ascii_whitespace().any(|e| &e[2..] == *cc)
-    })
+    plan_of(phone).filter(|(_, rest)| rest.len() >= 4).map(|(p, rest)| (p.code, rest))
 }
 
 /// Release notes (the "notes" in latest.json) as short lines for the What's
@@ -333,34 +462,11 @@ pub fn release_notes(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// A doubt worth showing next to a number that is otherwise fine.
-pub fn number_warning(phone: &str) -> Option<&'static str> {
-    split_calling_code(phone).is_none().then_some("Check the number: it doesn't start with a country code WACH knows.")
-}
-
-/// Country calling codes by ISO 3166 code, to fill in the country code for
-/// local numbers from Windows' region setting.
-const CALLING_CODES: &str = "AD376 AE971 AF93 AG1 AI1 AL355 AM374 AO244 AR54 AS1 AT43 AU61 AW297 AX358 AZ994 \
-BA387 BB1 BD880 BE32 BF226 BG359 BH973 BI257 BJ229 BL590 BM1 BN673 BO591 BQ599 BR55 BS1 BT975 BW267 BY375 BZ501 \
-CA1 CC61 CD243 CF236 CG242 CH41 CI225 CK682 CL56 CM237 CN86 CO57 CR506 CU53 CV238 CW599 CX61 CY357 CZ420 \
-DE49 DJ253 DK45 DM1 DO1 DZ213 EC593 EE372 EG20 EH212 ER291 ES34 ET251 FI358 FJ679 FK500 FM691 FO298 FR33 \
-GA241 GB44 GD1 GE995 GF594 GG44 GH233 GI350 GL299 GM220 GN224 GP590 GQ240 GR30 GT502 GU1 GW245 GY592 \
-HK852 HN504 HR385 HT509 HU36 ID62 IE353 IL972 IM44 IN91 IO246 IQ964 IR98 IS354 IT39 JE44 JM1 JO962 JP81 \
-KE254 KG996 KH855 KI686 KM269 KN1 KP850 KR82 KW965 KY1 KZ7 LA856 LB961 LC1 LI423 LK94 LR231 LS266 LT370 LU352 LV371 LY218 \
-MA212 MC377 MD373 ME382 MF590 MG261 MH692 MK389 ML223 MM95 MN976 MO853 MP1 MQ596 MR222 MS1 MT356 MU230 MV960 MW265 MX52 MY60 MZ258 \
-NA264 NC687 NE227 NF672 NG234 NI505 NL31 NO47 NP977 NR674 NU683 NZ64 OM968 \
-PA507 PE51 PF689 PG675 PH63 PK92 PL48 PM508 PR1 PS970 PT351 PW680 PY595 QA974 RE262 RO40 RS381 RU7 RW250 \
-SA966 SB677 SC248 SD249 SE46 SG65 SH290 SI386 SJ47 SK421 SL232 SM378 SN221 SO252 SR597 SS211 ST239 SV503 SX1 SY963 SZ268 \
-TC1 TD235 TG228 TH66 TJ992 TK690 TL670 TM993 TN216 TO676 TR90 TT1 TV688 TW886 TZ255 UA380 UG256 US1 UY598 UZ998 \
-VA39 VC1 VE58 VG1 VI1 VN84 VU678 WF681 WS685 XK383 YE967 YT262 ZA27 ZM260 ZW263";
-
-/// "ZA" → "27". `None` for an unknown or malformed code.
+/// "ZA" → "27" (for local numbers, from Windows' region setting). `None`
+/// for an unknown or malformed code.
 pub fn calling_code(iso2: &str) -> Option<&'static str> {
     let iso = iso2.trim().to_ascii_uppercase();
-    if iso.len() != 2 {
-        return None;
-    }
-    CALLING_CODES.split_ascii_whitespace().find(|e| e.starts_with(&iso)).map(|e| &e[2..])
+    PLANS.iter().find(|p| p.iso == iso).map(|p| p.code)
 }
 
 pub fn is_whatsapp(url: &Url) -> bool {
@@ -724,12 +830,12 @@ mod tests {
         };
         assert_eq!(ok("082 123 4567", "+27"), "27821234567");
         assert_eq!(ok("(082) 123-4567", "27"), "27821234567");
-        assert_eq!(ok("82 123 4567", "27"), "27821234567");
+        assert_eq!(ok("0821234567", "27"), "27821234567");
         assert_eq!(ok("27821234567", "27"), "27821234567");
         assert_eq!(ok("+44 20 7946 0958", "27"), "442079460958");
         assert_eq!(ok("0044 20 7946 0958", "27"), "442079460958");
+        assert_eq!(ok("+27 (0)82 123 4567", ""), "27821234567");
         assert_eq!(ok("\u{202a}+27 82 123 4567\u{202c}", ""), "27821234567");
-        assert_eq!(ok("2125551234", "+1"), "12125551234");
         assert_eq!(ok("15555550123", ""), "15555550123");
         assert_eq!(ok("tel:+27-82-123-4567", ""), "27821234567");
         assert_eq!(percent_decode("%2B27%2082%zz%2"), "+27 82%zz%2");
@@ -749,8 +855,92 @@ mod tests {
         assert_eq!(show_number("4212345678"), "+421 2345678");
         // 42 alone isn't a country code (420 and 421 are).
         assert_eq!(show_number("4291234567"), "+4291234567");
-        assert_eq!(number_warning("27821234567"), None);
-        assert!(number_warning("4291234567").is_some());
+    }
+
+    #[test]
+    fn numbers_get_a_country_and_a_length_check() {
+        let c = |input: &str| check_input(input, "27");
+        let iso = |input: &str| c(input).country.map(|k| k.iso);
+        // The flag shows as soon as the calling code is there.
+        assert_eq!(iso("27"), Some("ZA"));
+        assert_eq!(iso("0"), Some("ZA"));
+        assert_eq!(iso("2"), None);
+        assert_eq!(iso("44"), Some("GB"));
+        // Countries sharing a calling code: the number's start picks.
+        assert_eq!(iso("18765551234"), Some("JM"));
+        assert_eq!(iso("14165551234"), Some("CA"));
+        assert_eq!(iso("12125551234"), Some("US"));
+        assert_eq!(iso("441481123456"), Some("GG"));
+        assert_eq!(iso("447400123456"), Some("GB"));
+        assert_eq!(iso("77012345678"), Some("KZ"));
+        assert_eq!(iso("79123456789"), Some("RU"));
+        // South Africa: 9 digits after +27 (or after the 0).
+        let good = c("0821234567");
+        assert_eq!((good.result.is_ok(), good.warning, good.short), (true, None, false));
+        assert!(c("27821234567").result.is_ok());
+        let eight = c("082123456");
+        assert!(eight.result.is_ok(), "{eight:?}"); // libphonenumber allows short 8x numbers
+        assert!(eight.warning.as_deref().is_some_and(|w| w.contains("usually have 9 digits") && w.contains("This one has 8.")), "{eight:?}");
+        assert!(eight.short);
+        let long = c("08212345678");
+        assert_eq!(long.result, Err("Too long: numbers with +27 have 9 digits after the country code (or after the first 0). This one has 10.".into()));
+        assert!(!long.short);
+        let typing = c("2782");
+        assert!(typing.result.is_err() && typing.short, "{typing:?}");
+        // A number without 0 or +: its first digits are the country code.
+        assert_eq!(iso("821234567"), Some("KR"));
+        assert_eq!(iso("2125551234"), Some("MA"));
+        assert!(c("2125551234").result.is_err());
+        // Other countries have their own lengths.
+        assert!(c("447400123456").result.is_ok());
+        assert!(c("4474001234567").result.is_err());
+        assert!(c("4915112345678").result.is_ok() && c("491511234567").result.is_ok());
+        // Unknown country code: allowed, with a warning.
+        let odd = c("4291234567");
+        assert!(odd.result.is_ok() && odd.country.is_none() && odd.warning.is_some());
+        // Invites and shares have no number to check.
+        assert_eq!(c("https://chat.whatsapp.com/AbCdEfGhIjKl").country, None);
+        assert_eq!(or_list(&[9]), "9");
+        assert_eq!(or_list(&[10, 11]), "10 or 11");
+        assert_eq!(or_list(&[8, 10, 11]), "8, 10 or 11");
+    }
+
+    #[test]
+    fn pasted_numbers_are_cleaned() {
+        assert_eq!(clean_number("+27 82 123 4567"), "27821234567");
+        assert_eq!(clean_number("082-123-4567"), "0821234567");
+        assert_eq!(clean_number("+27 (0)82 123 4567"), "27821234567");
+        assert_eq!(clean_number("(082) 123.4567 "), "0821234567");
+        assert_eq!(clean_number("https://wa.me/27821234567?text=Call%20me%20at%205"), "27821234567");
+        assert_eq!(clean_number("tel:+1-212-555-1234"), "12125551234");
+        assert_eq!(clean_number(&"9".repeat(40)).len(), 20);
+        assert_eq!(clean_number("call me"), "");
+    }
+
+    #[test]
+    fn number_plans_are_sound() {
+        assert!(PLANS.len() > 240);
+        let mut isos: Vec<&str> = PLANS.iter().map(|p| p.iso).collect();
+        isos.sort_unstable();
+        isos.dedup();
+        assert_eq!(isos.len(), PLANS.len(), "a country is listed twice");
+        for p in PLANS {
+            assert!(p.iso.len() == 2 && p.iso.bytes().all(|b| b.is_ascii_uppercase()), "{}", p.iso);
+            assert!(country_code_digits(p.code).is_some(), "{}", p.iso);
+            assert!(!p.lengths.is_empty() && p.lengths.windows(2).all(|w| w[0] < w[1]), "{}", p.iso);
+            assert!(p.usual.iter().all(|u| p.lengths.contains(u)), "{}", p.iso);
+            assert!(p.starts.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit())), "{}", p.iso);
+        }
+        // Each calling code has exactly one main country.
+        for p in PLANS {
+            assert_eq!(PLANS.iter().filter(|q| q.code == p.code && q.main).count(), 1, "+{}", p.code);
+        }
+        // No code starts with another one (plan_of relies on it).
+        for a in PLANS {
+            for b in PLANS {
+                assert!(a.code == b.code || !b.code.starts_with(a.code), "{} is the start of {}", a.code, b.code);
+            }
+        }
     }
 
     #[test]
@@ -799,23 +989,6 @@ mod tests {
         assert_eq!(calling_code("XX"), None);
         assert_eq!(calling_code("Z"), None);
         assert_eq!(calling_code("ZAF"), None);
-        let all: Vec<&str> = CALLING_CODES.split_ascii_whitespace().collect();
-        assert!(all.len() > 240);
-        let mut isos: Vec<&str> = all.iter().map(|e| &e[..2]).collect();
-        isos.sort();
-        isos.dedup();
-        assert_eq!(isos.len(), all.len(), "a country is listed twice");
-        for e in &all {
-            assert!(e[..2].bytes().all(|b| b.is_ascii_uppercase()), "{e}");
-            assert!(country_code_digits(&e[2..]).is_some(), "{e}");
-        }
-        // No code starts with another one (split_calling_code relies on it).
-        for a in &all {
-            for b in &all {
-                let (a, b) = (&a[2..], &b[2..]);
-                assert!(a == b || !b.starts_with(a), "{a} is the start of {b}");
-            }
-        }
         assert_eq!(country_code_digits(" +27 "), Some("27".into()));
         assert_eq!(country_code_digits("+1234"), None);
         assert_eq!(country_code_digits(""), None);

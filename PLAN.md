@@ -42,7 +42,9 @@ Status: 0.2.0 released · 2026-11-18 · look and layout in [DESIGN.md](DESIGN.md
 
 **Themes (0.3.0, released):** Glass (Windows 11 Acrylic), Daylight, Graphite, Ember, High Contrast next to Night Signal; theme button above Settings in the rail. See DESIGN.md §7.
 
-**Links and New chat (0.4.0 and 0.4.1, released):** a link's chat now opens the New chat box filled in, showing the number as received; What's new shows before an update. Open bug: the chat doesn't open after the reload on the user's accounts (HANDOVER.md). `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
+**New chat in the pane bar (0.4.2):** each pane's bar has a New chat button for that account; the sheet asks only for one continuous number (pastes cleaned), shows the country's flag and checks the digits against that country's lengths (Google's libphonenumber data). Links show the same box, filled in.
+
+**Links and New chat (0.4.0 and 0.4.1, released):** a link's chat now opens the New chat box filled in, showing the number as received; What's new shows before an update. Works on the user's PC with 0.4.1: the chat opens after the reload; a brand-new chat only joins WhatsApp's chat list after the first message (WhatsApp's own rule, HANDOVER.md). `whatsapp://` links from the browser open in WACH (account chooser when there are several); start a chat with any number without saving the contact.
 
 **Not in v1** (may come later): per-account mute, translations, Enter-key options, resource tools, migrating Altus + accounts (users rescan QR codes once).
 

@@ -219,6 +219,7 @@ function renderPane(side) {
   dot.className = "dot" + (!a ? " off" : S.crashed[a.id] ? " warn" : "");
   $(".side-label", pane).textContent = side ? "Right" : "Left";
   $('[data-act="reload"]', pane).hidden = !a;
+  $('[data-act="new-chat"]', pane).hidden = !a;
 
   const empty = $(".empty", pane);
   if (accounts().length === 0) {
@@ -501,6 +502,15 @@ function settingsSheet() {
     renderLinks();
   });
 
+  // New chat: a number that starts with 0 gets this country code.
+  const showCc = () => (S.settings?.country_code ? "+" + S.settings.country_code : "");
+  const ccIn = h("input", { type: "text", id: "set-cc", class: "short", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: "+27", value: showCc() });
+  ccIn.addEventListener("change", async () => {
+    try { S.settings = await invoke("set_settings", { countryCode: ccIn.value.replace(/\D/g, "") }); err.textContent = ""; }
+    catch (e) { err.textContent = String(e); }
+    ccIn.value = showCc();
+  });
+
   const mu = S.settings?.muted_until || 0;
   const current = !muted() ? "off" : mu >= Number.MAX_SAFE_INTEGER ? "forever" : "hour";
   const muteSeg = h("div", { class: "segmented wide", role: "group", "aria-label": "Mute all notifications" },
@@ -538,7 +548,7 @@ function settingsSheet() {
   const keys = [
     ["Ctrl+\\", "Single / split"], ["Ctrl+Tab", "Other pane"], ["Ctrl+U", "Swap panes"],
     ["Ctrl+1…9", "Account 1–9 in this pane"], ["Ctrl + / − / 0", "Zoom this account"], ["Ctrl+click", "Open in the other pane"],
-    ["Ctrl+N", "New chat with any number"],
+    ["Ctrl+N", "New chat with any number, in this pane's account"],
   ];
   openSheet("Settings", [
     h("label", { class: "toggle", for: "set-tray" }, h("span", { text: "Closing the window keeps WACH in the tray" }), tray),
@@ -547,6 +557,7 @@ function settingsSheet() {
       h("label", { class: "toggle", for: "set-links" }, h("span", { text: "Open WhatsApp links (wa.me) in WACH" }), links),
       linkNote,
       h("div", { class: "row" }, linkBtn)),
+    h("label", { class: "toggle", for: "set-cc" }, h("span", { text: "Your country code, for new-chat numbers that start with 0 (empty: Windows' region)" }), ccIn),
     h("div", { class: "field" }, h("span", { class: "label", text: "Notifications from all accounts" }), muteSeg),
     h("div", { class: "field" }, h("label", { for: "set-glow", text: "Glow" }), glow),
     h("div", { class: "list" }, keys.map(([k, t]) => h("div", { class: "toggle" }, h("span", { text: t }), h("kbd", { text: k })))),
@@ -632,23 +643,6 @@ function accountRow(a, attrs) {
     h("span", { class: "meta", text: accountMeta(a) }));
 }
 
-/** One-of-many account choice (New chat). */
-function accountChoice(selected, onPick) {
-  const wrap = h("div", { class: "list", role: "radiogroup", "aria-label": "From account" });
-  for (const a of accounts()) {
-    wrap.append(accountRow(a, {
-      role: "radio",
-      "aria-checked": String(a.id === selected),
-      onclick: (e) => {
-        $$(".list-item", wrap).forEach((b) => b.setAttribute("aria-checked", "false"));
-        e.currentTarget.setAttribute("aria-checked", "true");
-        onPick(a.id);
-      },
-    }));
-  }
-  return wrap;
-}
-
 const short = (t, n = 60) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 
 /** The line under the number: what pressing "Open chat" will do. */
@@ -658,84 +652,176 @@ function linkLine(l) {
   return `Opens your chat with ${l.display} (the one you already have, or a new one)${l.text ? `, with “${short(l.text, 40)}” typed in` : ""}.`;
 }
 
+const regionNames = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();
+/** "ZA" → "South Africa". */
+const countryName = (iso) => { try { return regionNames?.of(iso) || iso; } catch { return iso; } };
+/** "ZA" → the flag (two regional letters, drawn by the bundled flag font). */
+const flagOf = (iso) => String.fromCodePoint(...[...iso].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+
 /**
- * New chat with any number. `from`: a WhatsApp link from the browser
- * ({ link, number, text } from take_link) fills the boxes in, and the number
- * is shown exactly as the link had it, so a wrong one is easy to spot and fix.
+ * The phone number box of New chat and of a chat link: one continuous number
+ * (typing keeps only digits; a paste is cleaned in Rust: spaces, +, dashes,
+ * brackets and "(0)" go, a pasted WhatsApp link gives its number), the
+ * country's flag in front of it, and under it what will open or what's wrong.
+ * `check(final)` resolves to the link it will open, or null. While someone is
+ * still typing a too-short number, the reason shows quietly; on Open chat or
+ * leaving the box it shows as an error.
  */
-function newChatSheet(from = null) {
-  if (!accounts().length) return addSheet();
-  let id = defaultAccount();
-  const cc = h("input", {
-    type: "text", id: "chat-cc", class: "short", inputmode: "tel", maxlength: "4", autocomplete: "off",
-    "aria-label": "Country code", title: "Country code, used when the number starts with 0",
-    placeholder: "+…", value: S.settings?.country_code ? "+" + S.settings.country_code : "",
+function numberBox(start = "", onEnter = () => {}) {
+  const cc = S.settings?.country_code || "";
+  const flag = h("span", { class: "flag", "aria-hidden": "true" });
+  const input = h("input", {
+    type: "text", id: "chat-number", inputmode: "numeric", maxlength: "20", autocomplete: "off", spellcheck: "false",
+    placeholder: cc ? `Country code first (${cc}…), or 0 for +${cc}` : "Country code first, like 27…",
+    value: String(start).replace(/\D/g, "").slice(0, 20),
   });
-  // A good link number is a full international one: "+" keeps the country code box out of it.
-  const start = from ? (from.link?.phone ? "+" + from.link.phone : from.number) : "";
-  const num = h("input", { type: "text", id: "chat-number", inputmode: "tel", maxlength: "300", autocomplete: "off", placeholder: "082 123 4567, +44 20…, or a wa.me link", value: start });
-  // A text box keeps the line breaks a link's message may have.
-  const msg = h("textarea", { id: "chat-text", rows: "1", maxlength: "4000", autocomplete: "off", placeholder: "Typed in for you; you still press Send" });
-  msg.value = from?.text || "";
-  const idle = "The number doesn't need to be saved in your contacts.";
+  const box = h("div", { class: "phone-box" }, flag, input);
+  const idle = "Digits only; a pasted number is cleaned for you. The contact doesn't need to be saved.";
   const line = h("p", { class: "note", id: "chat-line", text: idle });
   const warn = h("p", { class: "note warn", id: "chat-warn", hidden: true });
-  const err = h("p", { class: "error" });
-  let seq = 0, ok = false;
-  const check = async () => {
-    const mine = ++seq;
-    warn.hidden = true;
-    if (!num.value.trim()) { ok = false; line.className = "note"; line.textContent = idle; return; }
-    try {
-      const l = await invoke("check_chat", { input: num.value, countryCode: cc.value });
-      if (mine !== seq) return;
-      ok = true; line.className = "note"; line.textContent = linkLine(l); err.textContent = "";
-      warn.textContent = l.warning || ""; warn.hidden = !l.warning;
-    } catch (e) {
-      if (mine !== seq) return;
-      ok = false; line.className = "error"; line.textContent = String(e);
-    }
+  const setFlag = (c) => {
+    flag.textContent = c ? flagOf(c.iso) : "";
+    box.title = c ? `${countryName(c.iso)} (+${c.code})` : "";
+    box.classList.toggle("has-flag", !!c);
+    box.dataset.country = c ? c.iso : "";
   };
-  num.addEventListener("input", check);
-  cc.addEventListener("input", check);
+  let seq = 0, link = null;
+  const check = async (final = false) => {
+    const mine = ++seq;
+    const v = input.value;
+    if (!v) {
+      link = null; setFlag(null); warn.hidden = true;
+      line.className = final ? "error" : "note";
+      line.textContent = final ? "Type a phone number." : idle;
+      return null;
+    }
+    let r;
+    try { r = await invoke("check_chat", { input: v }); } catch (e) { r = { error: String(e) }; }
+    if (mine !== seq) return link;
+    setFlag(r.country);
+    link = r.link || null;
+    const where = r.country ? `${countryName(r.country.iso)} · ` : "";
+    const quiet = r.short && !final;
+    if (link) {
+      line.className = "note";
+      line.textContent = where + linkLine(link);
+      warn.textContent = link.warning || "";
+      warn.hidden = !link.warning || quiet;
+    } else {
+      line.className = quiet ? "note" : "error";
+      line.textContent = where + (r.error || "That doesn't look like a phone number.");
+      warn.hidden = true;
+    }
+    return link;
+  };
+  input.addEventListener("input", () => {
+    // Typing, dropping or autofill: keep only the digits, and the caret in place.
+    const v = input.value, d = v.replace(/\D/g, "").slice(0, 20);
+    if (d !== v) {
+      const at = v.slice(0, input.selectionStart ?? v.length).replace(/\D/g, "").length;
+      input.value = d;
+      input.setSelectionRange(at, at);
+    }
+    check();
+  });
+  input.addEventListener("paste", async (e) => {
+    const text = e.clipboardData?.getData("text") || "";
+    e.preventDefault();
+    const [from, to] = [input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length];
+    let d = "";
+    try { d = await invoke("clean_number", { input: text }); } catch (err) { d = text.replace(/\D/g, ""); }
+    input.setRangeText(d, from, to, "end");
+    if (input.value.length > 20) input.value = input.value.slice(0, 20);
+    check();
+  });
+  input.addEventListener("blur", () => { if (S.sheet) check(true); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); onEnter(); } });
+  return { box, input, line, warn, check };
+}
+
+/**
+ * New chat with any number, in one account: the pane's New chat button (or
+ * Ctrl+N and the tray, for the focused pane's account). Only the number is
+ * asked for.
+ */
+function newChatSheet(id = defaultAccount()) {
+  if (!accounts().length) return addSheet();
+  const a = acc(id) || acc(defaultAccount());
+  const err = h("p", { class: "error" });
+  let busy = false;
   const submit = async () => {
-    await check();
-    if (!ok) { if (!num.value.trim()) { line.className = "error"; line.textContent = "Type a phone number."; } num.focus(); return; }
+    if (busy) return;
+    if (!(await nb.check(true))) { nb.input.focus(); return; }
+    busy = true;
     try {
-      await invoke("open_link", { id, target: num.value, text: msg.value.trim() || null, countryCode: cc.value });
-      const code = (cc.value.match(/\d+/) || [""])[0];
-      if (code && S.settings) S.settings.country_code = code;
+      await invoke("open_link", { id: a.id, target: nb.input.value });
+      closeSheet();
+      showInFocused(a.id);
+    } catch (e) {
+      err.textContent = String(e);
+    }
+    busy = false;
+  };
+  const nb = numberBox("", submit);
+  openSheet(`New chat from ${a.name}`, [
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn),
+    h("p", { class: "note", text: `WhatsApp reloads ${a.name} to open the chat (a few seconds).` }),
+    err,
+    h("div", { class: "row end" },
+      h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet }),
+      h("button", { type: "button", class: "btn primary", id: "chat-open", text: "Open chat", onclick: submit })),
+  ]);
+  nb.input.focus();
+}
+
+/**
+ * A chat link from the browser ({ link, number, text } from take_link): the
+ * number exactly as the link had it, the same number box (filled in, so a
+ * wrong number is easy to fix), the link's message, and which account opens it.
+ */
+function linkChatSheet(from) {
+  const many = accounts().length > 1;
+  const err = h("p", { class: "error" });
+  let busy = false;
+  const open = async (id) => {
+    if (busy) return;
+    if (!(await nb.check(true))) { nb.input.focus(); return; }
+    busy = true;
+    try {
+      await invoke("open_link", { id, target: nb.input.value, text: from.text || null });
       closeSheet();
       showInFocused(id);
     } catch (e) {
       err.textContent = String(e);
     }
+    busy = false;
   };
-  for (const el of [cc, num]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
-  // Enter opens the chat; Shift+Enter starts a new line in the message.
-  msg.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
-  const received = from && h("p", { class: "note", id: "chat-received" },
+  const first = defaultAccount();
+  // Enter in the box: with one account it opens; with several, the account list is next.
+  const nb = numberBox(from.link?.phone || from.number, () => (many ? $("#sheet .list-item.current")?.focus() : open(first)));
+  const received = h("p", { class: "note", id: "chat-received" },
     "Number in the link: ", h("span", { class: "as-sent", text: from.number }),
-    from.link ? "" : " (not a full number with country code; check it before opening)");
-  openSheet(from ? "Chat from a WhatsApp link" : "New chat", [
-    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), h("div", { class: "row nowrap" }, cc, num), line, warn, received),
-    h("div", { class: "field" }, h("label", { for: "chat-text", text: "Message (optional)" }), msg),
-    accounts().length > 1 ? h("div", { class: "field" }, h("span", { class: "label", text: from ? "Which account should start this chat?" : "From account" }), accountChoice(id, (v) => (id = v))) : null,
+    from.link && !from.link.error ? "" : " (check it before opening)");
+  openSheet("Chat from a WhatsApp link", [
+    h("div", { class: "field" }, h("label", { for: "chat-number", text: "Phone number" }), nb.box, nb.line, nb.warn, received),
+    from.text ? h("div", { class: "field" }, h("span", { class: "label", text: "Message from the link (typed in for you; you still press Send)" }), h("p", { class: "quote", id: "chat-text", text: from.text })) : null,
+    many ? h("div", { class: "field" }, h("span", { class: "label", text: "Which account should start this chat?" }),
+      h("div", { class: "list", id: "chat-accounts" }, accounts().map((a) => accountRow(a, { class: "list-item" + (a.id === first ? " current" : ""), onclick: () => open(a.id) })))) : null,
     h("p", { class: "note", text: "WhatsApp reloads that account to open the chat (a few seconds)." }),
     err,
     h("div", { class: "row end" },
       h("button", { type: "button", class: "btn", text: "Cancel", onclick: closeSheet }),
-      h("button", { type: "button", class: "btn primary", id: "chat-open", text: "Open chat", onclick: submit })),
+      many ? null : h("button", { type: "button", class: "btn primary", id: "chat-open", text: "Open chat", onclick: () => open(first) })),
   ].filter(Boolean)); // replaceChildren would print null as text
-  if (start) check();
-  // From a link: the account choice is the question, so it takes the keyboard.
-  (from && accounts().length > 1 ? $("#sheet .list-item[aria-checked='true']") : num)?.focus();
+  nb.check(true);
+  // The account is the question, so it takes the keyboard; with one account, the number.
+  (many ? $("#sheet .list-item.current") : nb.input)?.focus();
 }
 
 /**
  * A WhatsApp link from the browser is waiting in Rust. A chat link (with a
- * number, good or not) opens the New chat box, filled in; invites and shares
- * only ask for the account.
+ * number, good or not) opens the chat link box; invites and shares only ask
+ * for the account.
  */
 async function takeLink() {
   let l = null;
@@ -751,8 +837,8 @@ async function takeLink() {
   }
   if (l.number) {
     // One account and a good number: nothing to choose or check.
-    if (accounts().length === 1 && l.link) return linkSheet(l.link);
-    return newChatSheet(l);
+    if (accounts().length === 1 && l.link && !l.link.error) return linkSheet(l.link);
+    return linkChatSheet(l);
   }
   if (l.link) linkSheet(l.link);
 }
@@ -808,7 +894,6 @@ function wire() {
   $("#btn-add").onclick = addSheet;
   $("#btn-settings").onclick = settingsSheet;
   $("#btn-theme").onclick = themeSheet;
-  $("#btn-new").onclick = () => newChatSheet();
 
   $("#titlebar").addEventListener("mousedown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
@@ -831,6 +916,8 @@ function wire() {
       else if (act === "focus") { L().focused = side; L().split = false; commit({ focus: true }); }
       else if (act === "close") { L().focused = 1 - side; L().split = false; commit({ focus: true }); }
       else if (act === "reload" && sideId(side)) invoke("reload_account", { id: sideId(side) });
+      // The chat opens in this pane's account, in this pane.
+      else if (act === "new-chat" && sideId(side)) { setFocusedSide(side); newChatSheet(sideId(side)); }
     });
   }
 

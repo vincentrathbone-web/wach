@@ -10,6 +10,13 @@ body {
   user-select: none;
 }
 button { font: inherit; color: inherit; cursor: pointer; }
+/* Country flags (Twemoji art, CC-BY 4.0, see fonts/): only the flag characters use it. */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  src: url("fonts/TwemojiCountryFlags.woff2") format("woff2");
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
+  font-display: block;
+}
 button:focus-visible, input:focus-visible { outline: var(--focus-ring); outline-offset: var(--border-width); }
 svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
@@ -312,19 +319,6 @@ input[type="text"] {
   font: inherit;
   user-select: text;
 }
-textarea {
-  min-height: var(--size-input);
-  max-height: calc(var(--size-input) * 4);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  border: var(--border-width) solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  line-height: 1.4;
-  resize: vertical;
-  user-select: text;
-}
 input[type="range"] { accent-color: var(--primary); width: 100%; }
 .swatches { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .swatch { width: var(--size-swatch); height: var(--size-swatch); border-radius: var(--radius-md); border: var(--border-strong) solid transparent; background: var(--acc); }
@@ -336,6 +330,22 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
 .row.nowrap { flex-wrap: nowrap; }
 .row.nowrap input { flex: 1; min-width: 0; }
 .row.nowrap input.short { flex: none; width: var(--size-input-short); }
+.toggle input.short { flex: none; width: var(--size-input-short); height: var(--size-input); }
+/* New chat: one continuous number, the country's flag in front of it */
+.phone-box { position: relative; display: flex; }
+.phone-box input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.phone-box .flag {
+  position: absolute;
+  left: var(--space-3);
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--font-flag);
+  font-size: var(--text-lg);
+  line-height: 1;
+  pointer-events: none;
+}
+.phone-box:not(.has-flag) .flag { display: none; }
+.phone-box.has-flag input { padding-left: calc(var(--space-3) + var(--space-5) + var(--space-1)); }
 .row:empty, .row:has(> [hidden]:only-child) { display: none; }
 .list { display: flex; flex-direction: column; gap: var(--space-1); }
 .list-item {
@@ -352,7 +362,7 @@ input[type="range"] { accent-color: var(--primary); width: 100%; }
 .list-item:hover { background: var(--hover-bg); }
 .list-item.current, .list-item[aria-checked="true"] { border-color: var(--pane-border-focused); }
 .list-item[aria-checked="true"] { background: var(--hover-bg); }
-/* A message a WhatsApp link wants to type in, shown in the account chooser */
+/* A message a WhatsApp link wants to type in */
 .quote {
   margin: 0;
   padding: var(--space-2) var(--space-3);

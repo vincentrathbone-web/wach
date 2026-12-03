@@ -201,85 +201,110 @@ window.WACH_SELFTEST = async function (api) {
   await check("back to Night Signal", !document.documentElement.dataset.theme && appBg() === night);
 
   // ---- New chat with any number, WhatsApp links from the browser (0.4) ----
-  const nb = document.getElementById("btn-new").getBoundingClientRect();
-  await check("new chat button sits above the theme button", nb.bottom <= tb.top && tb.top - nb.bottom < 24 && Math.abs(nb.left - tb.left) < 2);
-  const cc = async (input, countryCode) => { try { return await invoke("check_chat", { input, countryCode }); } catch (e) { return { error: String(e) }; } };
-  let r = await cc("082 123 4567", "+27");
-  await check("local number gets the country code", r.kind === "chat" && r.phone === "27821234567" && r.display === "+27 821234567", JSON.stringify(r));
-  r = await cc("+44 20 7946 0958", "27");
-  await check("number with + keeps its own code", r.phone === "442079460958", JSON.stringify(r));
-  r = await cc("https://wa.me/15555550123?text=Hi%20there", "");
-  await check("pasted wa.me link is understood", r.phone === "15555550123" && r.text === "Hi there", JSON.stringify(r));
-  r = await cc("call me maybe", "27");
-  await check("letters are refused with a reason", !!r.error && !r.kind, JSON.stringify(r));
-  r = await cc("082 123 4567", "");
-  await check("local number without country code is refused", !!r.error, JSON.stringify(r));
-  r = await cc("+44 20 7946 0958", "");
-  await check("foreign number shows its own country code", r.display === "+44 2079460958" && !r.warning, JSON.stringify(r));
-  r = await cc("+42 9123 4567", "");
-  await check("unknown country code gets a warning", r.kind === "chat" && !!r.warning, JSON.stringify(r));
+  const paneBtn = (side, act) => document.querySelector(`.pane[data-side="${side}"] [data-act="${act}"]`);
+  const ncr = paneBtn(0, "new-chat").getBoundingClientRect(), rlr = paneBtn(0, "reload").getBoundingClientRect();
+  await check("new chat button sits in the pane bar, just left of Reload", !paneBtn(0, "new-chat").hidden && Math.abs(ncr.top - rlr.top) < 2 && ncr.right <= rlr.left && rlr.left - ncr.right < 16);
+  await check("…and is gone from the account rail", !document.getElementById("btn-new") && !document.querySelector(".rail [data-act='new-chat']"));
+  await invoke("set_settings", { countryCode: "27" });
+  S.settings = (await invoke("get_state")).settings;
+  const cc = async (input) => { try { return await invoke("check_chat", { input }); } catch (e) { return { error: String(e) }; } };
+  let r = await cc("0821234567");
+  await check("local number gets the country code and its country", r.link?.phone === "27821234567" && r.link.display === "+27 821234567" && r.country?.iso === "ZA", JSON.stringify(r));
+  r = await cc("442079460958");
+  await check("number with its country code keeps it", r.link?.phone === "442079460958" && r.country?.iso === "GB", JSON.stringify(r));
+  r = await cc("https://wa.me/15555550123?text=Hi%20there");
+  await check("pasted wa.me link is understood", r.link?.phone === "15555550123" && r.link.text === "Hi there", JSON.stringify(r));
+  r = await cc("call me maybe");
+  await check("letters are refused with a reason", !!r.error && !r.link, JSON.stringify(r));
+  r = await cc("08212345678");
+  await check("too many digits for South Africa is an error", !r.link && /have 9 digits/.test(r.error || "") && r.country?.iso === "ZA" && !r.short, JSON.stringify(r));
+  r = await cc("082123456");
+  await check("one digit short gets a warning", !!r.link && /usually have 9 digits/.test(r.link.warning || "") && r.short, JSON.stringify(r));
+  r = await cc("18765551234");
+  await check("a shared calling code picks the right country", r.country?.iso === "JM", JSON.stringify(r));
+  r = await cc("4291234567");
+  await check("unknown country code gets a warning", !!r.link?.warning && !r.country, JSON.stringify(r));
+  await check("a pasted number is cleaned to digits", (await invoke("clean_number", { input: "+27 (0)82-123 4567" })) === "27821234567");
+  await invoke("set_settings", { countryCode: "44" });
+  r = await cc("07400123456");
+  await check("Settings' country code is used for numbers starting with 0", r.link?.phone === "447400123456" && r.country?.iso === "GB", JSON.stringify(r));
+  await invoke("set_settings", { countryCode: "27" });
 
   const navs = () => invoke("debug_link", { action: "navs" });
   const waitNav = async (id, part) => {
     for (let i = 0; i < 40; i++) { const n = (await navs())[id] || ""; if (n.includes(part)) return n; await sleep(100); }
     return (await navs())[id] || "";
   };
-  api.newChatSheet(); await settle();
+  const nameOf = (id) => S.cfg.accounts.find((a) => a.id === id)?.name;
+  const line = () => document.getElementById("chat-line");
+  // The right pane's button: a new chat in that pane's account, number only.
+  const rightId = L().right;
+  paneBtn(1, "new-chat").click(); await settle();
   b = await bounds();
-  const radios = Array.from(document.querySelectorAll('#sheet [role="radio"]'));
-  const focusedId = L().focused === 0 ? L().left : L().right;
   await check("new chat sheet parks every webview", ids.every((id) => !shown(b, id)));
-  await check("new chat lists every account, focused pane's one picked",
-    radios.length === ids.length && radios.find((x) => x.getAttribute("aria-checked") === "true")?.dataset.id === focusedId);
-  await check("new chat puts the cursor in the number field", document.activeElement?.id === "chat-number");
-  // Pick another account, type a local number and a message, open.
-  const pick = ids.find((id) => id !== focusedId);
-  document.querySelector(`#sheet [role="radio"][data-id="${pick}"]`).click();
-  document.getElementById("chat-cc").value = "+27";
+  await check("…is for that pane's account and asks only for the number", document.getElementById("sheet-title").textContent === `New chat from ${nameOf(rightId)}`
+    && !document.querySelector("#sheet .list-item, #sheet [role='radio'], #chat-cc, #chat-text") && !!document.querySelector("#sheet .phone-box #chat-number"), document.getElementById("sheet-title").textContent);
+  await check("…with the cursor in the number box", document.activeElement?.id === "chat-number");
   const numEl = document.getElementById("chat-number");
-  numEl.value = "082 123 4567";
-  numEl.dispatchEvent(new Event("input"));
-  document.getElementById("chat-text").value = "Hello from WACH";
+  const box = () => document.querySelector("#sheet .phone-box");
+  numEl.value = "+27 82-abc 123 4567"; numEl.dispatchEvent(new Event("input"));
   await sleep(300);
-  await check("line under the number says what will open", document.getElementById("chat-line").textContent.includes("+27 821234567"));
+  await check("typing keeps only the digits", numEl.value === "27821234567", numEl.value);
+  await check("…and shows South Africa's flag in front", box().classList.contains("has-flag") && box().dataset.country === "ZA"
+    && document.querySelector("#sheet .flag").textContent === "\u{1F1FF}\u{1F1E6}" && line().textContent.startsWith("South Africa · "), line().textContent);
+  numEl.value = ""; numEl.dispatchEvent(new Event("input"));
+  const dt = new DataTransfer();
+  dt.setData("text/plain", "Call +44 (0)7400 123-456");
+  numEl.focus();
+  numEl.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  await sleep(400);
+  await check("a paste is cleaned: no spaces, +, brackets, dashes or (0)", numEl.value === "447400123456" && box().dataset.country === "GB", numEl.value);
+  numEl.value = "0821"; numEl.dispatchEvent(new Event("input"));
+  await sleep(300);
+  await check("a number still being typed isn't shown as an error yet", line().className === "note" && box().dataset.country === "ZA", line().className + " " + line().textContent);
+  numEl.value = "08212345678"; numEl.dispatchEvent(new Event("input"));
+  await sleep(300);
+  await check("one digit too many is an error at once", line().className === "error" && line().textContent.includes("This one has 10."), line().textContent);
   document.getElementById("chat-open").click();
-  let nav = await waitNav(pick, "phone=27821234567");
-  await check("Open chat loads WhatsApp's chat page in the picked account", nav === "https://web.whatsapp.com/send/?phone=27821234567&text=Hello+from+WACH", nav);
+  await sleep(300);
+  await check("…and won't open", S.sheet && document.getElementById("sheet-title").textContent.startsWith("New chat from"));
+  numEl.value = "0821234567"; numEl.dispatchEvent(new Event("input"));
+  await sleep(300);
+  await check("line under the number says what will open", line().className === "note" && line().textContent.includes("+27 821234567"), line().textContent);
+  document.getElementById("chat-open").click();
+  let nav = await waitNav(rightId, "phone=27821234567");
+  await check("Open chat loads WhatsApp's chat page in that pane's account", nav === "https://web.whatsapp.com/send/?phone=27821234567", nav);
   await sleep(300); b = await bounds();
-  await check("…and shows that account in the focused pane", !S.sheet && (L().focused === 0 ? L().left : L().right) === pick && shown(b, pick));
-  await check("country code is remembered", (await invoke("get_state")).settings.country_code === "27");
+  await check("…and shows that account", !S.sheet && shown(b, rightId));
 
-  // A chat link from the browser, 3 accounts: the New chat box, filled in,
-  // shows the number exactly as the link had it; then the same Open chat.
-  await invoke("debug_link", { action: "incoming", arg: "whatsapp://send/?phone=15555550123&text=hello+there%0Asecond+line&type=phone_number&app_absent=0" });
+  // A chat link from the browser, 3 accounts: the number exactly as the link
+  // had it, the same number box filled in, the link's message, then the account.
+  await invoke("debug_link", { action: "incoming", arg: "whatsapp://send/?phone=%2B15555550123&text=hello+there%0Asecond+line&type=phone_number&app_absent=0" });
   await sleep(500);
-  const rows = Array.from(document.querySelectorAll('#sheet [role="radio"]'));
-  await check("browser link opens the New chat box, filled in", S.sheet && document.getElementById("sheet-title").textContent === "Chat from a WhatsApp link"
-    && document.getElementById("chat-number").value === "+15555550123" && rows.length === ids.length, document.getElementById("sheet-title").textContent);
-  await check("…showing the number exactly as the link had it", document.querySelector("#chat-received .as-sent")?.textContent === "15555550123");
-  await check("…and what will open", document.getElementById("chat-line").textContent.includes("+1 5555550123"), document.getElementById("chat-line").textContent);
-  await check("…with the link's message, line breaks kept", document.getElementById("chat-text").value === "hello there\nsecond line", JSON.stringify(document.getElementById("chat-text").value));
-  await check("…and the account choice takes the keyboard", document.activeElement?.getAttribute("role") === "radio" && document.activeElement.getAttribute("aria-checked") === "true");
+  const rows = Array.from(document.querySelectorAll("#chat-accounts .list-item"));
+  await check("browser link opens the chat link box, number filled in as one number", S.sheet && document.getElementById("sheet-title").textContent === "Chat from a WhatsApp link"
+    && document.getElementById("chat-number").value === "15555550123" && box().dataset.country === "US" && rows.length === ids.length, document.getElementById("sheet-title").textContent);
+  await check("…showing the number exactly as the link had it", document.querySelector("#chat-received .as-sent")?.textContent === "+15555550123", document.querySelector("#chat-received .as-sent")?.textContent);
+  await check("…and what will open", line().textContent.includes("+1 5555550123"), line().textContent);
+  await check("…with the link's message, line breaks kept", document.getElementById("chat-text")?.textContent === "hello there\nsecond line", JSON.stringify(document.getElementById("chat-text")?.textContent));
+  await check("…and the account choice takes the keyboard", document.activeElement?.classList.contains("current") && rows.includes(document.activeElement));
   const target = rows[rows.length - 1].dataset.id;
   rows[rows.length - 1].click();
-  document.getElementById("chat-open").click();
   nav = await waitNav(target, "phone=15555550123");
-  await check("chosen account opens the chat", nav === "https://web.whatsapp.com/send/?phone=15555550123&text=hello+there%0Asecond+line", nav);
+  await check("clicking an account opens the chat there", nav === "https://web.whatsapp.com/send/?phone=15555550123&text=hello+there%0Asecond+line", nav);
   await sleep(300); b = await bounds();
   await check("…in the focused pane", !S.sheet && (L().focused === 0 ? L().left : L().right) === target && shown(b, target));
-  // A web designer's mistake: a local number. Shown and fixed with the
-  // country code instead of the link doing nothing.
+  // A web designer's mistake: a local number. Shown, and the box makes it a full number.
   await invoke("debug_link", { action: "incoming", arg: "https://wa.me/0821234567?text=Hi" });
   await sleep(500);
   await check("link with a local number still opens the box", S.sheet && document.getElementById("chat-number").value === "0821234567"
-    && document.querySelector("#chat-received .as-sent")?.textContent === "0821234567" && document.getElementById("chat-received").textContent.includes("not a full number"));
-  await check("…and the country code makes it a full number", document.getElementById("chat-line").textContent.includes("+27 821234567"), document.getElementById("chat-line").textContent);
+    && document.querySelector("#chat-received .as-sent")?.textContent === "0821234567" && document.getElementById("chat-received").textContent.includes("check it"));
+  await check("…and the country code makes it a full number", line().textContent.includes("+27 821234567"), line().textContent);
   api.closeSheet();
-  await invoke("debug_link", { action: "incoming", arg: "whatsapp://send?phone=CALL-NOW" });
+  await invoke("debug_link", { action: "incoming", arg: "whatsapp://send?phone=27821234567890" });
   await sleep(500);
-  await check("link with letters for a number says what's wrong", S.sheet && document.getElementById("chat-line").className === "error"
-    && document.querySelector("#chat-received .as-sent")?.textContent === "CALL-NOW", document.getElementById("chat-line").textContent);
-  document.getElementById("chat-open").click();
+  await check("link with too many digits says what's wrong", S.sheet && line().className === "error" && line().textContent.includes("9 digits"), line().textContent);
+  document.querySelector("#chat-accounts .list-item")?.click();
   await sleep(300);
   await check("…and won't open it", S.sheet && document.getElementById("sheet-title").textContent === "Chat from a WhatsApp link");
   api.closeSheet();
@@ -312,10 +337,10 @@ window.WACH_SELFTEST = async function (api) {
 
   await log(`done: ${fails === 0 ? "ALL PASS" : fails + " FAILED"}`);
   // Leave a sheet open so a screenshot can check it by eye
-  // (WACH_SELFTEST_SHEET=settings, theme, new-chat, link or whats-new; default settings).
+  // (WACH_SELFTEST_SHEET=settings, theme, new-chat, new-chat-error, link or whats-new; default settings).
   const leave = (await invoke("get_state")).selftest_sheet;
   if (leave === "theme") api.themeSheet();
-  else if (leave === "link") await invoke("debug_link", { action: "incoming", arg: "https://wa.me/27821234567?text=Hi%2C%20I%20saw%20your%20advert" });
+  else if (leave === "link") await invoke("debug_link", { action: "incoming", arg: "https://wa.me/+27%2082%20123%204567?text=Hi%2C%20I%20saw%20your%20advert" });
   else if (leave === "whats-new") {
     S.update = { state: "available", version: "0.4.1", notes: ["New: Links show the number before the chat opens.", "Improved: Chat links work like New chat.", "Fixed: Links with a local number no longer do nothing.", "New: See what changed before you update."] };
     api.whatsNewSheet();
@@ -323,8 +348,12 @@ window.WACH_SELFTEST = async function (api) {
   else if (leave === "new-chat") {
     api.newChatSheet();
     const n = document.getElementById("chat-number");
-    n.value = "082 123 4567";
+    n.value = "0821234567";
     n.dispatchEvent(new Event("input"));
-    document.getElementById("chat-text").value = "Hi, I saw your advert";
+  } else if (leave === "new-chat-error") {
+    api.newChatSheet();
+    const n = document.getElementById("chat-number");
+    n.value = "4474001234567";
+    n.dispatchEvent(new Event("input"));
   } else api.settingsSheet();
 };
